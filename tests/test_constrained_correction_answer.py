@@ -133,3 +133,50 @@ def test_a_server_that_rejects_the_schema_fails_the_turn_after_two_requests_with
     assert failure(turn) == 'providerFailure' and tools.reads == []
     assert turn.evidence.to_dict()['providerAttempts'] == 2
     assert turn.result.metadata[KEY]['wire'] == wire
+
+
+# An empty answer ends exactly like an ordinary empty text reply with the setting off.
+
+
+def empty_answer_turn(wire, *, guard=None, agent_body=None):
+    """The correction reply is an empty answer: {"answer": ""} when constrained, empty text when off."""
+    from support.rules_support import tagged
+
+    with ConversationFixture('openai-compatible') as fx:
+        tools = Tools(fx)
+        fx.responses.extend([calls(('first', *BAD_FIND)), text('{"answer": ""}' if wire else ''), text('unused')])
+        agent = fx.agent if agent_body is None else tagged(agent_body, tools=fx.tools)
+        guards = () if guard is None else [guard.guard]
+        turn = runtime(fx, wire, guards=guards).turn(agent, message=MESSAGE, policy=policy(fx))
+        requests = len(fx.requests)
+    return turn, tools, requests
+
+
+def ending(turn):
+    return turn.result.exit_code, turn.result.stdout, failure(turn)
+
+
+@pytest.mark.parametrize('wire', WIRES)
+def test_an_empty_answer_ends_exactly_like_an_ordinary_empty_text_reply(wire):
+    constrained, constrained_tools, constrained_requests = empty_answer_turn(wire)
+    ordinary, ordinary_tools, ordinary_requests = empty_answer_turn(None)
+    assert ending(constrained) == ending(ordinary)
+    assert constrained_requests == ordinary_requests == 2
+    assert constrained_tools.reads == ordinary_tools.reads == []
+    assert constrained_tools.authorized == ordinary_tools.authorized == []
+    assert constrained.result.metadata[KEY]['answerBranch'] is True and KEY not in ordinary.result.metadata
+
+
+@pytest.mark.parametrize('wire', WIRES)
+def test_a_final_answer_guard_sees_both_empty_answers_the_same_way(wire):
+    from prosaic_runtime import Verdict
+    from support.rules_support import recorder
+
+    rule = '- Never answer empty. <!-- enforce: answer_check(stage=final, on_violation=fail) -->\n'
+    seen = {}
+    for arm in (wire, None):
+        guard = recorder('answer_check', Verdict(True))
+        turn, tools, _ = empty_answer_turn(arm, guard=guard, agent_body=rule)
+        seen[arm] = (ending(turn), [(stage, context.draft) for stage, context in guard.calls], tools.reads)
+    assert seen[wire] == seen[None]
+    assert seen[wire][1] == [('final', '')]  # The guard ran, on the same empty draft, in both arms.
