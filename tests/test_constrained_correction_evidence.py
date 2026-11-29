@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from prosaic_runtime import CustomTool, RuntimeConfig
+from prosaic_runtime import CustomTool, RuntimeConfig, TurnLimits
 from prosaic_runtime.conversation import TurnResult
 from support.constrained_fixtures import FEATURE, VALID, WIRES, Tools, calls, constraint, runtime, scripted, text
 from support.constrained_golden import _RANDOM_ID
@@ -85,6 +85,24 @@ def test_only_the_correction_request_differs_from_ordinary_correction(wire):
     assert differing == (
         {'tool_choice', 'response_format'} if wire == 'json_schema' else {'tool_choice', 'structured_outputs'}
     )
+
+
+@pytest.mark.parametrize('wire', WIRES)
+def test_correction_evidence_does_not_displace_budget_or_usage_metadata(wire):
+    limits = TurnLimits(max_metadata_bytes=512)
+    with ConversationFixture('openai-compatible') as ordinary:
+        Tools(ordinary)
+        ordinary_resend(ordinary, BAD_FIND, 'find_station')
+        baseline = runtime(ordinary).turn(ordinary.agent, message=MESSAGE, policy=policy(ordinary), limits=limits)
+    with ConversationFixture('openai-compatible') as fx:
+        tools = Tools(fx)
+        scripted(fx, BAD_FIND, resend('find_station'), answer='Answer.')
+        turn = runtime(fx, wire).turn(fx.agent, message=MESSAGE, policy=policy(fx), limits=limits)
+
+    assert turn.result.exit_code == 0 and tools.reads == [('find_station', VALID['find_station'])]
+    assert turn.result.metadata['invocation_budgets_v1'] == baseline.result.metadata['invocation_budgets_v1']
+    assert turn.result.metadata['token_usage_details'] == baseline.result.metadata['token_usage_details']
+    assert KEY not in turn.result.metadata
 
 
 @pytest.mark.parametrize('finish_reason', ['length', 'tool_calls', 'content_filter', None])
@@ -391,5 +409,5 @@ def test_the_documented_keywords_bounds_and_fallback_reasons_match_the_code():
     assert cc.MAX_SCHEMA_DEPTH == 64 and 'depth limit of 64' in section
     assert cc.MAX_SCHEMA_NODES == 65_536 and '65,536 node limit' in section
     assert cc.MAX_DROPPED_NAMES == 32 and cc.MAX_DROPPED_BYTES == 1024 and '32 names in\n1,024 bytes' in section
-    assert all(f'`{reason}`' in section for reason in ('oversize', 'unsupported', 'issue', 'batch'))
+    assert all(f'`{reason}`' in section for reason in ('oversize', 'unsupported', 'narrowing', 'issue', 'batch'))
     assert cc.WIRES == ('json_schema', 'omlx_grammar') and all(f'`{wire}`' in section for wire in cc.WIRES)

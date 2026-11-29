@@ -132,7 +132,8 @@ class ExecutionBackend:
                 if refused is not None:
                     constraint = constrained_correction.plan(
                         llm.features, refused[0], batch_size=refused[1], tools=payload.get('tools', []),
-                        required_tool=initial_tool if turn_number == 1 and initial_tool else None)
+                        required_tool=initial_tool if turn_number == 1 and initial_tool else None,
+                        json_mode=payload.get('response_format') == {'type': 'json_object'})
                     if constraint is not None and constraint.schema is not None:
                         constrained_correction.apply(payload, constraint, llm.features)
                 return payload, compaction, correction_tool, constraint

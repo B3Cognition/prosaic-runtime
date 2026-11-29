@@ -348,6 +348,35 @@ def test_refs_and_defs_are_dropped_and_recorded_never_left_dangling():
     assert '$ref' not in json.dumps(result.schema) and result.record['droppedKeywords'] == ['$defs', '$ref']
 
 
+@pytest.mark.parametrize(
+    'parameters, arguments',
+    [
+        (
+            {
+                'type': 'object',
+                'patternProperties': {'^metric_': {'type': 'integer'}},
+                'required': ['metric_depth'],
+                'additionalProperties': False,
+            },
+            {'metric_depth': 3},
+        ),
+        (
+            {
+                'type': 'object',
+                'properties': {'samples': {'type': 'array', 'prefixItems': [{'type': 'integer'}], 'items': False}},
+            },
+            {'samples': [3]},
+        ),
+    ],
+    ids=['patterned-property', 'tuple-prefix'],
+)
+def test_a_projection_that_can_reject_valid_arguments_keeps_ordinary_correction(parameters, arguments):
+    Draft202012Validator(parameters).validate(arguments)
+    tool = {'type': 'function', 'function': {'name': 'probe', 'parameters': parameters}}
+    for result in (probe(parameters), plan('toolNotGranted', None, tools=[*TOOLS, tool])):
+        assert result.schema is None and result.record['fallback'] == 'narrowing'
+
+
 def test_an_unusable_granted_tool_leaves_the_ungranted_resend_constrained_by_name():
     tools = [*TOOLS, {'type': 'function', 'function': {'name': 'odd', 'description': 'd', 'parameters': None}}]
     result = plan('toolNotGranted', None, tools=tools)

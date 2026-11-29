@@ -12,10 +12,9 @@ The value selects the wire: ``json_schema`` sends ``response_format`` (strict ``
 ``omlx_grammar`` sends oMLX's ``structured_outputs.json``; both set ``tool_choice`` to ``"none"`` so the
 reply is the constrained content. The wire schema keeps only the structural keywords in ``KEYWORDS``;
 assertion keywords such as ``maximum`` or ``pattern`` are dropped and named in the evidence, and batch
-admission still checks the tool's real schema. A schema outside the bounds, another issue or a multi-call
-batch keeps ordinary correction and records why. Content that fits becomes one host-made native call
-which then passes every argument, authorisation and budget check; anything else ends the turn with the
-existing ``tool_choice_not_honored``. The provider is never trusted to have applied the constraint.
+admission still checks the tool's real schema. Runtime keeps ordinary correction if this projection could
+narrow the original schema. A valid reply becomes a host-made native call or, for an optional tool, a
+final answer of the requested type. Invalid replies end the turn with ``tool_choice_not_honored``.
 """
 
 from dataclasses import dataclass
@@ -67,7 +66,7 @@ def validate_profile(endpoint):
         )
 
 
-def plan(features, error, *, batch_size, tools, required_tool=None):
+def plan(features, error, *, batch_size, tools, required_tool=None, json_mode=False):
     """Derive the constraint for ``error``, or return None when the opt-in is absent."""
     wire = features.get(FEATURE)
     if wire not in WIRES:
@@ -84,19 +83,19 @@ def plan(features, error, *, batch_size, tools, required_tool=None):
     elif error.issue != 'toolNotGranted' or not offered:
         return Plan(None, {**base, 'fallback': 'issue'})
     # An optional tool keeps the envelope's offer to answer without it; a required first tool does not.
-    answer = required_tool is None
+    answer_type = None if required_tool is not None else ('object' if json_mode else 'string')
     dropped, scope = set(), 'arguments'
     branches, reason = _derive(offered, dropped)
-    schema, reason = _checked(_compose(branches, answer)) if branches else (None, reason)
-    if schema is None and len(offered) > 1:
+    schema, reason = _checked(_compose(branches, answer_type)) if branches else (None, reason)
+    if schema is None and len(offered) > 1 and reason != 'narrowing':
         dropped, scope = set(), 'name'
-        schema, reason = _checked(_compose([_branch({'enum': list(offered)}, {'type': 'object'})], answer))
+        schema, reason = _checked(_compose([_branch({'enum': list(offered)}, {'type': 'object'})], answer_type))
     if schema is None:
         return Plan(None, {**base, 'fallback': reason})
     record = {
         **base,
         'scope': scope,
-        'answerBranch': answer,
+        'answerBranch': answer_type is not None,
         'schemaSha256': hashlib.sha256(_wire_bytes(schema)).hexdigest(),
     }
     return Plan(schema, {**record, **_dropped_names(dropped)})
@@ -129,8 +128,11 @@ def accept(turn, constraint, messages):
         return False
     if type(value) is not dict or not Draft202012Validator(constraint.schema).is_valid(value):
         return False
-    if 'answer' in value:  # Only an optional tool's schema admits it: the reply is the text answer.
-        turn.text = value['answer']
+    if 'answer' in value:  # Validation has already checked the request's answer type.
+        answer = value['answer']
+        if type(answer) is dict:
+            answer = json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        turn.text = answer
         return True
     used = {
         call.get('id')
@@ -166,6 +168,10 @@ class _Unsupported(ValueError):
     """A schema shape the wire constraint cannot carry faithfully."""
 
 
+class _Narrowing(_Unsupported):
+    """Projection would apply a retained keyword to additional values."""
+
+
 def _derive(offered, dropped):
     """One branch per tool, or (None, reason)."""
     from .tools import depth
@@ -180,21 +186,23 @@ def _derive(offered, dropped):
             return None, 'oversize' if 'nesting' in str(exc) else 'unsupported'
         try:
             branches.append(_branch({'const': name}, _structural(parameters, dropped)))
+        except _Narrowing:
+            return None, 'narrowing'
         except _Unsupported:
             return None, 'unsupported'
     return branches, None
 
 
-def _compose(branches, answer):
+def _compose(branches, answer_type):
     """The tool branches, plus the answer branch when the tool is optional; a single branch needs no anyOf."""
-    branches = [*branches, _answer()] if answer else branches
+    branches = [*branches, _answer(answer_type)] if answer_type is not None else branches
     return branches[0] if len(branches) == 1 else {'anyOf': branches}
 
 
-def _answer():
+def _answer(answer_type):
     return {
         'type': 'object',
-        'properties': {'answer': {'type': 'string'}},
+        'properties': {'answer': {'type': answer_type}},
         'required': ['answer'],
         'additionalProperties': False,
     }
@@ -217,7 +225,7 @@ def _wire_bytes(schema):
 
 
 def _dropped_names(dropped):
-    """Sorted dropped keyword names, bounded so the evidence never crowds out other result metadata."""
+    """Sort and bound the list of dropped keyword names."""
     names, kept = sorted(dropped), []
     for name in names:
         if len(kept) == MAX_DROPPED_NAMES or len(json.dumps([*kept, name])) > MAX_DROPPED_BYTES:
@@ -233,6 +241,13 @@ def _structural(schema, dropped):
         return schema
     if type(schema) is not dict:
         raise _Unsupported('subschema')
+    # These keywords exempt matching properties or prefix elements from a sibling constraint.
+    # Dropping the exemption can reject values the original schema permits.
+    if (
+        (schema.get('patternProperties') and schema.get('additionalProperties', True) not in (True, {}))
+        or (schema.get('prefixItems') and schema.get('items', True) not in (True, {}))
+    ):
+        raise _Narrowing
     kept = {}
     for key, value in schema.items():
         if key not in KEYWORDS:

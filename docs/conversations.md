@@ -248,9 +248,9 @@ The constraint applies to a refused singleton call. The resend has the form
   tools. A required first tool narrows this to that tool.
 
 For an optional tool the envelope still offers to answer without it, so the
-schema has one more branch, `{"answer": ...}`. Runtime takes that reply as the
-final text answer, with no tool call. A required first tool has no answer
-branch: the resend must be the call.
+schema has one more branch, `{"answer": ...}`. Runtime returns the inner answer
+without calling a tool. This branch accepts a string in text mode and requires
+a JSON object in `json_mode`. A required first tool has only the call branch.
 
 For `toolNotGranted`, the constraint admits any granted tool, including one
 other than the model meant, and the name-only form admits any object of
@@ -262,7 +262,9 @@ The wire schema keeps only `type`, `properties`, `required`,
 `additionalProperties`, `items`, `enum`, `const` and `anyOf`. Other keywords,
 such as `maximum`, `maxLength`, `pattern` or `format`, are left out, so the
 constraint can be looser than the tool's schema; batch admission still checks
-the real schema. OpenAI's hosted strict mode requires every property to be in
+the real schema. Runtime keeps ordinary correction when dropping
+`patternProperties` or `prefixItems` could make a retained constraint reject
+valid arguments. OpenAI's hosted strict mode requires every property to be in
 `required`. Tools with optional properties may be refused there; vLLM-style
 servers accept them. The hosted strict mode also requires an object at the
 root, so the `anyOf` form may be refused there too. Runtime does not
@@ -284,14 +286,15 @@ server applied the constraint. The original request and the continuation keep
 their normal output controls. The recovery uses the same single correction and
 request budget: the original attempt, the correction and the continuation.
 
-When the setting is on, the result metadata carries
+When the setting is on and the result metadata limit permits, Runtime includes
 `tool_request_correction_constraint`. It records the wire, the issue code, the
 scope (`arguments` or `name`), the SHA-256 of the schema bytes as sent in the
 request body and the sorted names of the dropped keywords. At most 32 names in
 1,024 bytes are listed; `droppedKeywordsOmitted` counts any others. On fallback
-it records the reason (`oversize`, `unsupported`, `issue` or `batch`) instead.
-The record is present on every exit path of a turn whose correction ran,
-including cancellation, deadlines and limits. The setting is part of the prepared
+it records the reason (`oversize`, `unsupported`, `narrowing`, `issue` or `batch`).
+The record can appear on every exit path, including cancellation and deadlines.
+Budget, usage, accounting and effort metadata take precedence if the record
+would exceed the limit. The setting is part of the prepared
 endpoint profile identity. Without it, requests, prepared turns, identities
 and receipts are unchanged.
 

@@ -1,16 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.31
 
 - Add opt-in `features.constrained_tool_correction` (`json_schema` or `omlx_grammar`) on nonstreaming
   OpenAI-compatible profiles. The one malformed-call correction is then constrained to a resend Runtime can
   accept: the named tool's arguments for `argumentsSchema`, or the granted tools for `toolNotGranted`. The
-  resend still passes every argument, authorization and budget check. An unconstrainable or oversize schema
-  keeps ordinary correction, and a reply outside the constraint fails as an unhonoured tool choice. For an optional
-  tool the schema also admits a text answer, so the offer to answer without the tool is kept. Without the
-  setting, requests, prepared turns, identities and receipts are unchanged. The evidence is in result metadata
-  only; Harness receipt wiring is a follow-up. See
-  [constrained tool request correction](docs/conversations.md#constrained-tool-request-correction).
+  resend still passes every argument, authorization and budget check. Runtime falls back to ordinary correction
+  if the projected schema could reject valid arguments. An optional tool can be skipped with a text answer or a
+  JSON object in `json_mode`. Budget and usage metadata keep priority over correction diagnostics.
+- See the [0.9.31 release notes](docs/release-0.9.31.md).
 
 ## 0.9.30
 

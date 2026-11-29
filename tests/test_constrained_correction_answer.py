@@ -92,6 +92,30 @@ def test_an_optional_tool_answered_in_text_under_a_constrained_correction_succee
 
 
 @pytest.mark.parametrize('wire', WIRES)
+def test_an_optional_answer_preserves_json_mode(wire):
+    answer = {'station': None, 'status': 'unknown', 'note': 'Žádná data'}
+
+    def correction(request):
+        answer_type = constraint(request)['anyOf'][-1]['properties']['answer']['type']
+        return text(json.dumps({'answer': answer if answer_type == 'object' else 'No data.'}))
+
+    with ConversationFixture('openai-compatible') as fx:
+        tools = Tools(fx)
+        fx.responses.extend([calls(('first', *BAD_FIND)), correction])
+        turn = runtime(fx, wire, json_mode=True).turn(fx.agent, message=MESSAGE, policy=policy(fx))
+        assert len(fx.requests) == 2
+    assert turn.result.exit_code == 0
+    assert json.loads(turn.result.stdout) == answer
+    assert tools.reads == tools.authorized == []
+
+
+@pytest.mark.parametrize('answer', ['No data.', ['No data.']])
+def test_json_mode_refuses_non_object_answers(answer):
+    candidate = provider_turn(json.dumps({'answer': answer}))
+    assert not cc.accept(candidate, plan(json_mode=True), [])
+
+
+@pytest.mark.parametrize('wire', WIRES)
 def test_a_required_first_tool_answered_in_text_fails_as_an_unhonoured_choice(wire):
     from dataclasses import replace
 

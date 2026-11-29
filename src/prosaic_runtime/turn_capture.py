@@ -266,12 +266,6 @@ class TurnCapture:
             'tool_calls': budget.tool_calls, 'reported_tokens': known.get('totalTokens', 0), 'usage_complete': complete}
         if code is not None:
             metadata['failure_reason'] = code
-        # Every exit path finishes here: an opted-in correction's record survives cancellation, deadlines and limits.
-        constraint = getattr(getattr(self.backend, 'tool_request_correction', None), 'constraint', None)
-        if constraint is not None:
-            import copy
-            from .constrained_correction import RECORD_KEY
-            metadata[RECORD_KEY] = copy.deepcopy(constraint)
         if type(attribution) is dict:
             metadata['accounting_v1'] = {k: v for k, v in attribution.items()
                                        if k in {'context', 'namespace', 'environment'}}
@@ -301,6 +295,16 @@ class TurnCapture:
                 doc['attempts'].pop()
                 doc['complete'] = False
                 doc['omitted_attempts'] = None if doc['attempt_count'] is None else doc['attempt_count'] - len(doc['attempts'])
+        # Correction diagnostics are optional. Budget, usage, accounting and effort take precedence.
+        constraint = getattr(getattr(self.backend, 'tool_request_correction', None), 'constraint', None)
+        if constraint is not None:
+            from .constrained_correction import RECORD_KEY
+            candidate = {**metadata, RECORD_KEY: constraint}
+            try:
+                metadata = json.loads(encode_owned(candidate, max_bytes=self.limits.max_metadata_bytes,
+                    max_depth=self.limits.max_json_depth, max_nodes=self.limits.max_json_nodes))
+            except (ValueError, TypeError, UnicodeError):
+                pass
         # Durable conversation receipts use unsigned exit statuses. The legacy
         # OpenAI-compatible transport reports socket/deadline timeouts as -1.
         exit_code = 124 if result.exit_code < 0 and result.timed_out else result.exit_code
