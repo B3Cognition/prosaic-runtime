@@ -120,7 +120,7 @@ def accept(turn, constraint, messages):
     """Turn conforming content into one host-made call, or an answer into text; return False for anything else."""
     from .tools import depth, reject_constant, unique_pairs
 
-    if turn.tool_calls or turn.finish_reason != 'stop':
+    if turn.tool_calls or turn.finish_reason != 'stop' or not isinstance(turn.text, str):
         return False
     try:
         value = json.loads(turn.text, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
@@ -132,7 +132,8 @@ def accept(turn, constraint, messages):
     if 'answer' in value:  # Validation has already checked the request's answer type.
         answer = value['answer']
         if type(answer) is dict:
-            answer = json.dumps(answer, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+            # The validated envelope has one key. Keep the inner JSON text and its number precision.
+            answer = turn.text[turn.text.index(':') + 1:turn.text.rindex('}')].strip()
         turn.text = answer
         return True
     used = {
@@ -247,8 +248,9 @@ def _structural(schema, dropped):
         raise _Narrowing
     # These keywords exempt matching properties or prefix elements from a sibling constraint.
     # Dropping the exemption can reject values the original schema permits.
+    # A strict decoder can treat omitted additionalProperties as closed.
     if (
-        (schema.get('patternProperties') and schema.get('additionalProperties', True) not in (True, {}))
+        (schema.get('patternProperties') and schema.get('additionalProperties') not in (True, {}))
         or (schema.get('prefixItems') and schema.get('items', True) not in (True, {}))
     ):
         raise _Narrowing

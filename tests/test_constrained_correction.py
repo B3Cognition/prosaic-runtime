@@ -363,6 +363,19 @@ def test_refs_and_defs_are_dropped_and_recorded_never_left_dangling():
         (
             {
                 'type': 'object',
+                'properties': {
+                    'metrics': {
+                        'type': 'object',
+                        'properties': {'station': {'type': 'string'}},
+                        'patternProperties': {'^metric_': {'type': 'integer'}},
+                    },
+                },
+            },
+            {'metrics': {'station': 'north', 'metric_depth': 3}},
+        ),
+        (
+            {
+                'type': 'object',
                 'properties': {'samples': {'type': 'array', 'prefixItems': [{'type': 'integer'}], 'items': False}},
             },
             {'samples': [3]},
@@ -376,7 +389,7 @@ def test_refs_and_defs_are_dropped_and_recorded_never_left_dangling():
             {'sample': 3},
         ),
     ],
-    ids=['patterned-property', 'tuple-prefix', 'nested-dialect'],
+    ids=['patterned-property', 'open-patterned-property', 'tuple-prefix', 'nested-dialect'],
 )
 def test_a_projection_that_can_reject_valid_arguments_keeps_ordinary_correction(parameters, arguments):
     Draft202012Validator(parameters).validate(arguments)

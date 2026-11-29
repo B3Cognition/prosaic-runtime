@@ -116,6 +116,17 @@ def test_json_mode_refuses_non_object_answers(answer):
 
 
 @pytest.mark.parametrize('wire', WIRES)
+def test_json_mode_preserves_the_provider_object_text(wire):
+    answer = r'{"reading": 0.078901234567890123456789, "value":"\ud800"}'
+    with ConversationFixture('openai-compatible') as fx:
+        Tools(fx)
+        fx.responses.extend([calls(('first', *BAD_FIND)), text('{ "answer" : ' + answer + ' }')])
+        turn = runtime(fx, wire, json_mode=True).turn(fx.agent, message=MESSAGE, policy=policy(fx))
+    assert turn.result.exit_code == 0
+    assert turn.result.stdout == answer
+
+
+@pytest.mark.parametrize('wire', WIRES)
 def test_a_required_first_tool_answered_in_text_fails_as_an_unhonoured_choice(wire):
     from dataclasses import replace
 
