@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.31
+
+- Add opt-in `features.constrained_tool_correction` (`json_schema` or `omlx_grammar`) on nonstreaming
+  OpenAI-compatible profiles. The one malformed-call correction is then constrained to a resend Runtime can
+  accept: the named tool's arguments for `argumentsSchema`, or the granted tools for `toolNotGranted`. The
+  resend still passes every argument, authorization and budget check. Runtime falls back to ordinary correction
+  if the projected schema could reject valid arguments. An optional tool can be skipped with a text answer or a
+  JSON object in `json_mode`. Budget and usage metadata keep priority over correction diagnostics.
+- See the [0.9.31 release notes](docs/release-0.9.31.md).
+
 ## 0.9.30
 
 - Remember Core's parse and strip of a text (`rules.MEMO_ENTRIES` entries each, keyed by the Core function, the text
