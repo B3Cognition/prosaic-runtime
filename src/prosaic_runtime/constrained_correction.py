@@ -26,6 +26,7 @@ from jsonschema import Draft202012Validator
 FEATURE = 'constrained_tool_correction'
 WIRES = ('json_schema', 'omlx_grammar')
 KEYWORDS = frozenset({'type', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const', 'anyOf'})
+DIALECT = Draft202012Validator.META_SCHEMA['$id']
 # The existing tool-argument and MCP schema byte limit, the JSON depth limit and the turn node limit.
 MAX_SCHEMA_BYTES = 16_384
 MAX_SCHEMA_DEPTH = 64
@@ -169,7 +170,7 @@ class _Unsupported(ValueError):
 
 
 class _Narrowing(_Unsupported):
-    """Projection would apply a retained keyword to additional values."""
+    """Projection could reject a value allowed by the original schema."""
 
 
 def _derive(offered, dropped):
@@ -241,6 +242,9 @@ def _structural(schema, dropped):
         return schema
     if type(schema) is not dict:
         raise _Unsupported('subschema')
+    # A different dialect can give the same keyword a different meaning.
+    if schema.get('$schema', DIALECT) not in (DIALECT, DIALECT + '#'):
+        raise _Narrowing
     # These keywords exempt matching properties or prefix elements from a sibling constraint.
     # Dropping the exemption can reject values the original schema permits.
     if (

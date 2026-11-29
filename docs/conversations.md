@@ -263,8 +263,9 @@ The wire schema keeps only `type`, `properties`, `required`,
 such as `maximum`, `maxLength`, `pattern` or `format`, are left out, so the
 constraint can be looser than the tool's schema; batch admission still checks
 the real schema. Runtime keeps ordinary correction when dropping
-`patternProperties` or `prefixItems` could make a retained constraint reject
-valid arguments. OpenAI's hosted strict mode requires every property to be in
+`patternProperties`, `prefixItems`, or a declaration of a different schema
+dialect could make a retained constraint reject valid arguments.
+OpenAI's hosted strict mode requires every property to be in
 `required`. Tools with optional properties may be refused there; vLLM-style
 servers accept them. The hosted strict mode also requires an object at the
 root, so the `anyOf` form may be refused there too. Runtime does not
