@@ -76,6 +76,25 @@ def test_run_keeps_its_round_limit_code(tmp_path):
     assert result.metadata['provider_error_code'] == 'tool_round_limit' and 'failure_reason' not in result.metadata
 
 
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_run_and_turn_report_the_same_round_cap_each_in_its_own_code(tmp_path, provider):
+    # Default options, the same runtime, cap and scripted replies: run() keeps its provider code, turn() reports
+    # the budget outcome. Both pins sit together so a change to either is seen beside the other.
+    with ConversationFixture(provider) as fx:
+        effects = counted_tool(fx)
+        for n in range(4):
+            fx.queue_calls(calls(n))
+        ran = fx.runtime.run(fx.agent, 'Where is the rice?', cwd=tmp_path, policy=RunPolicy(
+            allowed_tools=frozenset(fx.tools), max_tool_rounds=1, max_provider_requests=4, max_tool_calls=4))
+        turned = run(fx, fx.runtime, capped(fx, rounds=1))
+    assert effects == [{}, {}]  # One round each; the round over the cap never ran.
+    assert ran.exit_code == 1 and ran.metadata['provider_error_code'] == 'tool_round_limit'
+    assert 'failure_reason' not in ran.metadata
+    assert turned.result.metadata['failure_reason'] == 'budgetExceeded'
+    assert turned.evidence.to_dict()['failureCode'] == 'budgetExceeded'
+    assert (turned.failure.code, turned.failure.cause) == ('budgetExceeded', 'toolRoundLimit')
+
 def closing(fx, **options):
     return ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools, close_at_round_limit=True, **options)
 

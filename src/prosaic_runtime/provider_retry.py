@@ -1,7 +1,7 @@
 """Opt-in re-send of one failed provider request inside a conversation turn.
 
 With ``ProsaicRuntime(..., provider_retries=n)`` (0 to 3, default 0) a turn re-sends the exact request
-that failed, at most ``n`` times per turn, only when the failure is ``retryable`` (the provider certainly
+that failed, at most ``n`` times per turn, only when the failure is ``retryable`` (the provider normally
 did not process it) and came before that request delivered any output. Tool results already in the turn
 are kept and no tool runs again: the re-sent request carries the same bytes. Each attempt is an ordinary
 provider request under ``max_provider_requests``, the token budget and the turn deadline.

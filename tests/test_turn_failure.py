@@ -16,12 +16,16 @@ from support.conversation_server import ConversationFixture
 from support.raw_http import RawServer, closed_port, endpoint_runtime
 
 PROVIDERS = ('openai-compatible', 'anthropic')
-# status -> (transient, retryable). Retryable only where the provider says it did not process the request.
+# status -> (transient, retryable). Retryable only where the provider normally did not process the request.
 STATUS_TABLE = {
     400: (False, False), 401: (False, False), 403: (False, False), 404: (False, False), 413: (False, False),
     422: (False, False), 408: (True, False), 425: (True, False), 429: (True, True), 500: (True, False),
-    502: (True, False), 503: (True, True), 504: (True, False), 529: (True, True),
+    501: (False, False), 502: (True, False), 503: (True, True), 504: (True, False), 505: (False, False),
+    522: (True, False), 529: (True, True),
 }
+TRANSIENT_5XX = (500, 502, 503, 504, 520, 521, 522, 523, 524, 529)
+# Configuration errors the same request would hit again: never transient, so never retried forever.
+PERMANENT_5XX = (501, 505, 506, 507, 508, 510, 511, 599)
 
 
 def runtime(fx, **options):
@@ -45,6 +49,20 @@ def test_every_http_status_has_a_typed_failure(provider, status):
     assert result.result.metadata['failure_reason'] == 'providerFailure'
     assert result.evidence.to_dict()['failureCode'] == 'providerFailure'
     assert 'failure' not in json.dumps(result.evidence.to_dict()).replace('failureCode', '')
+
+
+@pytest.mark.parametrize('status', TRANSIENT_5XX)
+def test_transient_server_errors(status):
+    failure = classify('providerFailure', {'provider_error_code': 'http_error', 'http_status': status})
+    assert (failure.cause, failure.provider_status, failure.transient) == ('httpStatus', status, True)
+    assert failure.retryable is (status in {503, 529})
+
+
+@pytest.mark.parametrize('status', PERMANENT_5XX)
+def test_permanent_server_errors_are_not_transient(status):
+    failure = classify('providerFailure', {'provider_error_code': 'http_error', 'http_status': status})
+    assert (failure.cause, failure.provider_status) == ('httpStatus', status)
+    assert failure.transient is False and failure.retryable is False
 
 
 @pytest.mark.parametrize('provider', PROVIDERS)

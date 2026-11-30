@@ -5,9 +5,15 @@
 - ``transient``: the same turn may succeed if tried again later (a rate limit, an overloaded or failing
   server, a dropped connection, a garbled reply, a timeout).
 - ``retryable``: Runtime may re-send the failed provider request by itself. True only when the provider
-  certainly did not process it: HTTP 429, 503 or 529, or a connection refused or a host name that did not
-  resolve, before any request byte was sent. A 500, 502 or 504, a reset after sending, a read timeout or a
-  garbled reply may follow a request the provider completed, so they are transient but not retryable.
+  normally did not process it: HTTP 429, 503 or 529, or a connection refused or a host name that did not
+  resolve, before any request byte was sent. A gateway or load balancer can return 503 after its upstream
+  started the request, so a re-send may be billed twice; a re-send never re-runs a tool. A 500, 502 or 504, a
+  reset after sending, a read timeout or a garbled reply may follow a request the provider completed, so they
+  are transient but not retryable.
+
+``retryable`` is about re-sending the one failed provider request, not about re-running a whole turn: tools
+from earlier rounds of the turn may already have run. A host that retries a whole turn must check
+``TurnEvidence.toolAttempts`` and whether its tools are idempotent first.
 
 Neither field is persisted: ``TurnEvidence`` and its closed ``failureCode`` set are unchanged.
 """
@@ -24,10 +30,13 @@ CAUSES = frozenset({
     'toolRoundLimit', 'toolCallLimit', 'timeout', 'cancelled', 'budget', 'rule', 'toolRequest',
     'tool', 'limit', 'other',
 })
-# The provider states it did not process the request (rate limited, unavailable, overloaded).
+# The provider normally did not process the request (rate limited, unavailable, overloaded). A gateway 503
+# may follow a request its upstream started; re-sending it re-sends one request and never re-runs a tool.
 RETRYABLE_STATUSES = frozenset({429, 503, 529})
-# Worth trying again later, but the provider may have processed the request.
-TRANSIENT_STATUSES = frozenset({408, 425, 429})
+# Worth trying again later, but the provider may have processed the request: a timeout, an internal or
+# gateway error, and the common edge-proxy origin errors (520 to 524). Other 5xx (501, 505 to 511, ...)
+# are configuration errors that the same request would hit again, so they are not transient.
+TRANSIENT_STATUSES = frozenset({408, 425, 429, 500, 502, 504, 520, 521, 522, 523, 524})
 RETRY_AFTER_CEILING_S = 86_400.0
 
 _CODE_CAUSES = {
@@ -104,7 +113,7 @@ def classify(code, metadata, *, refused_before_send=False, malformed_reply=False
         if status is not None:
             cause = 'httpStatus'
             retryable = status in RETRYABLE_STATUSES
-            transient = retryable or status in TRANSIENT_STATUSES or status >= 500
+            transient = retryable or status in TRANSIENT_STATUSES
         elif provider_code == 'url_error' and refused_before_send:
             cause, transient, retryable = 'connectionRefused', True, True
         elif provider_code in {'url_error', 'os_error'}:

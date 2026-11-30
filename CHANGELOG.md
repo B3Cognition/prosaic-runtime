@@ -2,20 +2,31 @@
 
 ## Unreleased
 
+### Behaviour change
+
+- **On by default, with or without the new options:** a conversation turn (`turn()`) that reaches
+  `max_tool_rounds` now fails with `failureCode == 'budgetExceeded'` (`failure.cause == 'toolRoundLimit'`), like
+  `max_tool_calls`, instead of `providerFailure`. Affected: hosts that branch on
+  `failureCode == 'providerFailure'` (or `Result.metadata['failure_reason']`) to detect or retry the round cap;
+  they should check `budgetExceeded` instead. Such hosts stop re-running these turns, which repeated their tools
+  and hit the same cap. `budgetExceeded` is already a stored failure code, so records stay valid on current
+  Harness. `run()` is unchanged and keeps `provider_error_code='tool_round_limit'`.
+
+### Other changes
+
 - Add `TurnResult.failure`, a frozen `TurnFailure` (`None` on success), on every failed conversation turn on the
   OpenAI-compatible and Anthropic backends. `code` equals the unchanged `failureCode`; `cause` refines it from a
   new closed set; `provider_status` and `retry_after_s` keep the HTTP status and the `Retry-After` delay
-  (delta-seconds or an HTTP date); `transient` says trying again later may help, and `retryable` says re-sending is
-  safe, which holds only for HTTP 429, 503 and 529 and for a connection refused before any byte was sent;
-  `before_output` says the failing request delivered no output. `TurnEvidence`, the closed failure codes and stored
+  (delta-seconds or an HTTP date); `transient` says trying again later may help (HTTP 408, 425, 429, 500, 502,
+  503, 504, 520 to 524 and 529, a dropped connection, a garbled reply, a timeout; not 501, 505 or any other 5xx,
+  which are configuration errors); `retryable` says Runtime may re-send the failed provider request, which holds
+  only for HTTP 429, 503 and 529, which normally mean the provider did not process it, and for a connection
+  refused before any byte was sent. A gateway 503 may follow a request its upstream started, so a re-send may be
+  billed twice. `retryable` is about that one request, not a whole turn: a host that re-runs a turn must check
+  `TurnEvidence.toolAttempts` and its tools' idempotency; `before_output` says the failing request delivered no output. `TurnEvidence`, the closed failure codes and stored
   records are unchanged. See [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
 - Keep the `Retry-After` response header in `raw_response_headers` on both protocols, including Anthropic HTTP
   errors, which kept no headers before.
-- **Behaviour change, on by default:** a conversation turn that reaches `max_tool_rounds` now fails with
-  `budgetExceeded` (`failure.cause == 'toolRoundLimit'`), like `max_tool_calls`, instead of `providerFailure`. Hosts
-  that retried `providerFailure` stop re-running such turns, which repeated their tools and hit the same cap.
-  `budgetExceeded` is already a stored failure code, so records stay valid on current Harness. `run()` keeps
-  `provider_error_code='tool_round_limit'`.
 - Add opt-in `ProsaicRuntime(..., provider_retries=0)` (0 to 3; other values refused when the runtime is
   constructed). A turn re-sends the provider request that failed, with the same bytes, only when the failure is
   `retryable` and came before output. It waits `max(Retry-After, jittered backoff)`, and only when the wait and

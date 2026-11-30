@@ -144,17 +144,19 @@ unchanged.
 | `provider_status` | The provider's HTTP status for an HTTP error, else `None`. |
 | `retry_after_s` | The provider's `Retry-After` in seconds, from delta-seconds or an HTTP date, clamped to 0 to 86,400; `None` when absent or unparseable. It is not cut to the turn deadline, so a host can tell the user when to try again. |
 | `transient` | The same turn may succeed if tried again later. |
-| `retryable` | The provider certainly did not process the request, so re-sending it is safe. |
+| `retryable` | The provider normally did not process the request, so Runtime may re-send that one request. It says nothing about re-running the whole turn (see below). |
 | `before_output` | The failure came before the failing step delivered output: no streamed text from the failing provider request reached an observer, and no tool call from it was accepted. It describes that request, not the whole turn: tools from earlier rounds may already have run (see `TurnEvidence.toolAttempts`). |
 
 `retryable` is deliberately narrow. A request can be interrupted after the provider completed it, so Runtime
-calls a failure retryable only when the provider said it did not process the request, or no request byte left
-the host:
+calls a failure retryable only when the status normally means the provider did not process the request, or no
+request byte left the host. It is about re-sending the one failed provider request, not about re-running a
+whole turn:
 
 | `code` | `cause` | When | `transient` | `retryable` |
 |---|---|---|---|---|
 | `providerFailure` | `httpStatus` | HTTP 429, 503, 529 | yes | yes |
-| `providerFailure` | `httpStatus` | HTTP 408, 425, 500, 502, 504 and other 5xx | yes | no |
+| `providerFailure` | `httpStatus` | HTTP 408, 425, 500, 502, 504 and the edge-proxy origin errors 520 to 524 | yes | no |
+| `providerFailure` | `httpStatus` | Other 5xx (501, 505, 506, 507, 508, 510, 511, ...): configuration errors the same request would hit again | no | no |
 | `providerFailure` | `httpStatus` | Other 4xx (400, 401, 403, 404, 413, 422, ...) | no | no |
 | `providerFailure` | `connectionRefused` | Connection refused or host name not resolved, before any request byte was sent | yes | yes |
 | `providerFailure` | `connection` | A reset or dropped connection after sending, other transport errors | yes | no |
@@ -173,9 +175,10 @@ the host:
 | `toolEffectUncertain`, `toolJournalFailure`, `toolFailure`, `invalidToolResult`, `evidenceUseDenied` | `tool` | Tool execution or evidence | no | no |
 | Any other code | `other` | | no | no |
 
-HTTP 503 is treated as "not processed", as the status defines. A gateway or proxy in front of the provider can
-also return 503 after its upstream failed part-way through a request. A re-send then never re-runs a tool, but
-the provider may bill both requests. Keep `provider_retries` at 0 where such a proxy is in use and that matters.
+HTTP 429, 503 and 529 normally mean the provider did not process the request. A gateway or load balancer in
+front of the provider can also return 503 after its upstream started the request. Runtime's re-send then
+repeats only that provider request, never a tool (a lost reply produced no tool calls), but the provider may
+bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters.
 
 A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
 429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
@@ -200,9 +203,10 @@ any turn with a failed attempt does; under a `max_reported_tokens` cap that unkn
 0, so default turns keep their bytes, and a prepared or frozen turn readmitted under a different allowance is
 refused with `bindingMismatch`. With the default, requests and results are byte-identical to earlier releases.
 
-**The host retries** everything else, if at all. A whole-turn retry repeats tool calls that already ran, so
-check `TurnEvidence.toolAttempts` and your tools' effects first, and do not retry a failure that is not
-`transient`:
+**The host retries** everything else, if at all. `retryable` and `transient` describe the failed provider
+request, not the turn: a whole-turn retry repeats every tool call that already ran in the turn, even when the
+failure is `retryable`. Retry a whole turn only when `TurnEvidence.toolAttempts` is 0 or its tools are
+idempotent, and never retry a failure that is not `transient`:
 
 ```python
 runtime = ProsaicRuntime(config, custom_tools=tools, provider_retries=2)
