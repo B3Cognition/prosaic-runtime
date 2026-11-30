@@ -22,6 +22,7 @@ def failure_code(result):
         'bindingMismatch': 'bindingMismatch',
         'budget_exceeded': 'budgetExceeded', 'provider_request_limit': 'budgetExceeded',
         'tool_call_limit': 'budgetExceeded', 'token_limit': 'budgetExceeded', 'usage_unknown': 'budgetExceeded',
+        'tool_round_limit': 'budgetExceeded',  # The round cap is a budget, like the call cap; not a provider fault.
         'accounting_failed': 'accountingFailure', 'critical_hook_error': 'observationFailure',
         'tool_effect_uncertain': 'toolEffectUncertain', 'tool_journal_failed': 'toolJournalFailure',
         'tool_identity_conflict': 'toolEffectUncertain', 'tool_recovery_blocked': 'toolFailure',

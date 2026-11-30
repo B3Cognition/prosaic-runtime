@@ -11,6 +11,11 @@
   records are unchanged. See [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
 - Keep the `Retry-After` response header in `raw_response_headers` on both protocols, including Anthropic HTTP
   errors, which kept no headers before.
+- **Behaviour change, on by default:** a conversation turn that reaches `max_tool_rounds` now fails with
+  `budgetExceeded` (`failure.cause == 'toolRoundLimit'`), like `max_tool_calls`, instead of `providerFailure`. Hosts
+  that retried `providerFailure` stop re-running such turns, which repeated their tools and hit the same cap.
+  `budgetExceeded` is already a stored failure code, so records stay valid on current Harness. `run()` keeps
+  `provider_error_code='tool_round_limit'`.
 
 ## 0.9.31
 

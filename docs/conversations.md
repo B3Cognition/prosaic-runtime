@@ -164,6 +164,7 @@ the host:
 | `incompleteGeneration` | `connection` | A stream ended before its terminal event | yes | no |
 | `incompleteGeneration` | `incompleteGeneration` | The output budget ran out (`length`, `max_tokens`); the same budget would truncate again | no | no |
 | `timeout` | `timeout` | The turn deadline or a provider read timeout | yes | no |
+| `budgetExceeded` | `toolRoundLimit` | The model asked for more tool rounds than `max_tool_rounds` | no | no |
 | `budgetExceeded` | `toolCallLimit` | `max_tool_calls` | no | no |
 | `budgetExceeded` | `budget` | `max_provider_requests`, token caps, unknown usage under a token cap | no | no |
 | `cancelled` | `cancelled` | The host cancelled | no | no |
@@ -185,6 +186,10 @@ failure = result.failure
 if failure is not None and failure.transient and result.evidence.to_dict()['toolAttempts'] == 0:
     delay = failure.retry_after_s  # Tell the user when to try again, or schedule a later turn.
 ```
+
+**At the tool-round cap** the turn ends with `budgetExceeded` and `cause='toolRoundLimit'`, like the tool-call
+cap; earlier releases reported `providerFailure`. The calls of the round over the cap do not run. Retrying such
+a turn would repeat its tools and reach the same cap. `run()` keeps `provider_error_code='tool_round_limit'`.
 
 ## Sent effort evidence
 
