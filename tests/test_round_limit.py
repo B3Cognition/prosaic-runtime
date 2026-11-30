@@ -1,13 +1,17 @@
-"""The tool-round cap of a conversation turn is a budget outcome, like the tool-call cap.
+"""The tool-round cap: a budget outcome, like the tool-call cap, and an opt-in closing answer.
 
 Agents, tools and values are synthetic. No real model, key or network.
 """
 
-from dataclasses import replace
+from dataclasses import fields, replace
+import json
 
 import pytest
 
+from prosaic_runtime import ProsaicRuntime, RunPolicy, RuntimeConfig, TurnAdmissionError, TurnLimits, Verdict
+from prosaic_runtime.round_limit import CLOSING, PLACEHOLDER
 from support.conversation_server import ConversationFixture
+from support.rules_support import Recorder, tagged
 
 PROVIDERS = ('openai-compatible', 'anthropic')
 
@@ -44,6 +48,7 @@ def test_the_round_cap_is_a_budget_outcome(provider):
     failure = result.failure
     assert (failure.code, failure.cause, failure.transient, failure.retryable, failure.provider_status) == (
         'budgetExceeded', 'toolRoundLimit', False, False, None)
+    assert result.closed_at_round_limit is False
 
 
 @pytest.mark.parametrize('provider', PROVIDERS)
@@ -70,3 +75,121 @@ def test_run_keeps_its_round_limit_code(tmp_path):
             allowed_tools=frozenset(fx.tools), max_tool_rounds=1, max_provider_requests=4, max_tool_calls=4))
     assert result.metadata['provider_error_code'] == 'tool_round_limit' and 'failure_reason' not in result.metadata
 
+
+def closing(fx, **options):
+    return ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools, close_at_round_limit=True, **options)
+
+
+def payload(fx, index):
+    return json.loads(fx.raw_requests[index])
+
+
+def text_of(message):
+    content = message['content']
+    return content if type(content) is str else ''.join(block.get('text', '') for block in content)
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_a_closing_answer_comes_from_one_tools_off_request(provider):
+    with ConversationFixture(provider) as fx:
+        effects = counted_tool(fx)
+        for n in range(3):
+            fx.queue_calls(calls(n))
+        fx.queue_text('Rice is on shelf B2.')
+        result = run(fx, closing(fx), capped(fx))
+        assert len(fx.requests) == 4
+        last, before = payload(fx, 3), payload(fx, 2)
+    assert effects == [{}, {}]
+    assert result.result.exit_code == 0 and result.result.stdout == 'Rice is on shelf B2.'
+    assert result.failure is None and result.closed_at_round_limit is True
+    # Tools stay declared so the history's tool calls remain valid; the choice turns them off.
+    assert last['tools'] and last['tool_choice'] == ('none' if provider == 'openai-compatible' else {'type': 'none'})
+    assert before['tool_choice'] == ('auto' if provider == 'openai-compatible' else {'type': 'auto'})
+    tail = [m for m in last['messages'] if m['role'] != 'system'][-2:]
+    assert [m['role'] for m in tail] == ['assistant', 'user']
+    assert text_of(tail[0]) == PLACEHOLDER and text_of(tail[1]) == CLOSING
+    # The refused round and the host messages stay out of history.
+    history = json.dumps(result.completed_turn.to_dict())
+    assert PLACEHOLDER not in history and CLOSING not in history
+    roles = [m['role'] for m in result.completed_turn.to_dict()['messages']]
+    assert roles == ['user', 'assistant', 'tool', 'assistant', 'tool', 'assistant']
+    assert result.evidence.to_dict()['providerAttempts'] == 4
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_no_closing_request_without_room_in_the_request_budget(provider):
+    with ConversationFixture(provider) as fx:
+        counted_tool(fx)
+        for n in range(3):
+            fx.queue_calls(calls(n))
+        result = run(fx, closing(fx), capped(fx, max_provider_requests=3))
+        assert len(fx.requests) == 3
+    assert result.failure.cause == 'toolRoundLimit' and result.closed_at_round_limit is False
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_a_tool_request_on_the_closing_request_ends_at_the_cap(provider):
+    with ConversationFixture(provider) as fx:
+        effects = counted_tool(fx)
+        for n in range(4):
+            fx.queue_calls(calls(n))
+        result = run(fx, closing(fx), capped(fx))
+        assert len(fx.requests) == 4
+    assert effects == [{}, {}]
+    assert result.failure.code == 'budgetExceeded' and result.failure.cause == 'toolRoundLimit'
+    assert result.closed_at_round_limit is True
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_bound_rules_check_the_closing_answer(provider):
+    body = '- Quote shelf marks exactly. <!-- enforce: shelf_check(stage=final, on_violation=retry) -->\n'
+    guard = Recorder('shelf_check', [Verdict(False), Verdict(True)])
+    with ConversationFixture(provider) as fx:
+        effects = counted_tool(fx)
+        for n in range(3):
+            fx.queue_calls(calls(n))
+        fx.queue_text('Shelf b2.')
+        fx.queue_text('Shelf B2.')
+        rt = closing(fx, guards=[guard.guard])
+        result = run(fx, rt, capped(fx), agent=tagged(body, tools=fx.tools))
+        assert len(fx.requests) == 5
+        retried = payload(fx, 4)
+    assert effects == [{}, {}]
+    assert result.result.stdout == 'Shelf B2.' and result.closed_at_round_limit is True
+    assert result.rules_retried == ('subagents/shelf-keeper.md:1:shelf_check',)
+    assert retried['tool_choice'] == ('none' if provider == 'openai-compatible' else {'type': 'none'})
+
+
+@pytest.mark.parametrize('value', [1, 'true', None])
+def test_the_switch_is_a_boolean_constructor_argument_not_configuration(value):
+    with ConversationFixture('openai-compatible') as fx:
+        with pytest.raises(ValueError, match='close_at_round_limit'):
+            ProsaicRuntime(fx.runtime.config, close_at_round_limit=value)
+    assert 'close_at_round_limit' not in {field.name for field in fields(RuntimeConfig)}
+    assert 'close_at_round_limit' not in {field.name for field in fields(RunPolicy)}
+
+
+def test_the_switch_is_part_of_turn_identity_only_when_on():
+    with ConversationFixture('openai-compatible') as fx:
+        off = ProsaicRuntime(fx.runtime.config, close_at_round_limit=False).prepare_turn(
+            fx.agent, message='Hi', policy=fx.policy)
+        default = fx.runtime.prepare_turn(fx.agent, message='Hi', policy=fx.policy)
+        on = closing(fx).prepare_turn(fx.agent, message='Hi', policy=fx.policy)
+        assert off._encoded == default._encoded and b'closeAtRoundLimit' not in off._encoded
+        assert json.loads(on._encoded)['closeAtRoundLimit'] is True
+        with pytest.raises(TurnAdmissionError) as refused:
+            fx.runtime.turn(on)
+        assert refused.value.code == 'bindingMismatch'
+
+
+def test_a_frozen_turn_keeps_the_switch_and_restores_only_under_it():
+    with ConversationFixture('openai-compatible') as fx:
+        rt = closing(fx)
+        prepared = rt.prepare_turn(fx.agent, message='Current', input_data={'selected': 'x'},
+                                   input_profile='pack-v1', policy=fx.policy)
+        frozen = prepared.export_frozen_input()
+        assert frozen.to_dict()['bindings']['closeAtRoundLimit'] is True
+        assert rt.restore_turn(fx.agent, frozen_input=frozen, policy=fx.policy,
+                               limits=TurnLimits())._encoded == prepared._encoded
+        with pytest.raises(TurnAdmissionError):
+            fx.runtime.restore_turn(fx.agent, frozen_input=frozen, policy=fx.policy, limits=TurnLimits())

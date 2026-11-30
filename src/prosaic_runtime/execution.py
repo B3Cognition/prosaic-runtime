@@ -15,6 +15,7 @@ from .rule_hooks import RETRY, STOP
 from .tool_registry import InvalidToolRequest
 from .tool_request_correction import constrain_nemotron_lookup
 from . import constrained_correction
+from . import round_limit
 from .openai_compatible_progress import (_progress, _progress_llm_preview, _progress_turn_summary, _single_line_preview, _tool_call_name, _tool_result_status, _elapsed_s)
 
 
@@ -106,6 +107,7 @@ class ExecutionBackend:
         correcting = False  # The next request is the one admitted correction.
         singleton_error = None
         refused = None  # (error, batch size) of the refused batch, for a constrained correction.
+        closing = False  # Tools stay off once the closing request at the round cap was sent.
         while True:
             turn_number = tool_rounds + 1
             turn_label = f'{turn_number} (correction)' if correcting else str(turn_number)
@@ -136,6 +138,8 @@ class ExecutionBackend:
                         json_mode=payload.get('response_format') == {'type': 'json_object'})
                     if constraint is not None and constraint.schema is not None:
                         constrained_correction.apply(payload, constraint, llm.features)
+                if closing:
+                    round_limit.apply(payload, llm.features)
                 return payload, compaction, correction_tool, constraint
             guard = getattr(self, 'context_guard', None)
             payload, compaction, correction_tool, constraint = (
@@ -318,6 +322,14 @@ class ExecutionBackend:
                         },
                     )
                 tool_rounds += 1
+                closer = getattr(self, 'round_limit_closing', None)
+                closing_messages = (closer.take(self) if closer is not None and tool_rounds > max_tool_rounds
+                                    else None)
+                if closing_messages is not None:
+                    _progress(f'turn {turn_number}: tool round limit reached; one closing request without tools')
+                    messages.extend(closing_messages)  # The refused round stays out of history; nothing in it ran.
+                    closing = True
+                    continue
                 if tool_rounds > max_tool_rounds:
                     last_tool_call = turn.tool_calls[-1]
                     last_tool_name = _tool_call_name(last_tool_call)

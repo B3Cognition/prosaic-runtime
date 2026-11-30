@@ -446,7 +446,8 @@ class ProsaicRuntime:
     capabilities |= frozenset({'tool_events_v1', 'tool_results_v1', 'citations_v1', 'parallel_tool_calls_v1', 'sub_agents_v1'})
     def __init__(self, config: RuntimeConfig, *, source=".prosaic", executable="prosaic", custom_tools=None,
                  accounting=None, context_defaults=None, lifecycle=None, guards=None, allow_unbound_guards=False,
-                 rule_retries=1, correct_malformed_tool_calls=False, provider_retries=0):
+                 rule_retries=1, correct_malformed_tool_calls=False, provider_retries=0,
+                 close_at_round_limit=False):
         self.lifecycle = lifecycle if lifecycle is not None else ExecutionLifecycle()
         if not isinstance(self.lifecycle, ExecutionLifecycle):
             raise TypeError("lifecycle must be an ExecutionLifecycle")
@@ -482,6 +483,9 @@ class ProsaicRuntime:
         if type(provider_retries) is not int or not 0 <= provider_retries <= MAX_PROVIDER_RETRIES:
             raise ValueError(f'provider_retries must be an integer from 0 to {MAX_PROVIDER_RETRIES}')
         self._provider_retries = provider_retries
+        if type(close_at_round_limit) is not bool:
+            raise ValueError('close_at_round_limit must be boolean')
+        self._close_at_round_limit = close_at_round_limit
 
     @property
     def tool_descriptors(self):
@@ -612,6 +616,9 @@ class ProsaicRuntime:
             retry = owned.get('_providerRetry')
             if retry is not None and retry.causes:
                 turn_result = replace(turn_result, provider_retries_used=retry.used, provider_retry_causes=retry.causes)
+            closing = owned.get('_roundLimitClosing')
+            if closing is not None and closing.sent:
+                turn_result = replace(turn_result, closed_at_round_limit=True)
             hooks = owned.get('_ruleHooks')
             if hooks is not None:
                 return replace(turn_result, **hooks.report())
@@ -1092,6 +1099,9 @@ class ProsaicRuntime:
                         from .provider_retry import ProviderRetry
                         backend.provider_retry = _turn_prepared['_providerRetry'] = (
                             ProviderRetry(_turn_prepared['providerRetries']))
+                    if _turn_prepared.get('closeAtRoundLimit') is True:  # Sealed in the prepared turn when on.
+                        from .round_limit import RoundLimitClosing
+                        backend.round_limit_closing = _turn_prepared['_roundLimitClosing'] = RoundLimitClosing()
                     ruleset = _turn_prepared.get('_ruleSet')
                     answer_rules = False
                     if ruleset is not None and any(binding.bound for binding in ruleset.bindings):

@@ -84,7 +84,8 @@ def encode_messages(payload):
         choice = payload.get('tool_choice', 'auto')
         native['tool_choice'] = ({'type': 'tool', 'name': choice['function']['name'],
                                   'disable_parallel_tool_use': True}
-                                 if isinstance(choice, dict) else {'type': 'auto'})
+                                 if isinstance(choice, dict) else {'type': 'none'} if choice == 'none'
+                                 else {'type': 'auto'})
     return native
 
 

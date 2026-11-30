@@ -46,7 +46,7 @@ PINS = {'anthropic/http_429': {'completed': False,
 
 
 def all_off(fx):
-    return ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools, provider_retries=0)
+    return ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools, provider_retries=0, close_at_round_limit=False)
 
 
 CONFIGURATIONS = {'default': lambda fx: fx.runtime, 'explicit-off': all_off}

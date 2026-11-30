@@ -339,6 +339,8 @@ def prepare_turn(runtime, artifact, *, message, history=(), input_data=None, pol
             material['toolRequestCorrection'] = True  # Only when on: default turns keep their bytes.
         if runtime._provider_retries:
             material['providerRetries'] = runtime._provider_retries  # Only when not 0, likewise.
+        if runtime._close_at_round_limit:
+            material['closeAtRoundLimit'] = True  # Only when on.
         if tool_contract_bindings is not None:
             material['toolContractV1'] = tool_contract_bindings.to_dict()
             if policy.parallel_tools is not None:

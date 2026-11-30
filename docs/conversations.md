@@ -212,6 +212,17 @@ if failure is not None and failure.transient and result.evidence.to_dict()['tool
 cap; earlier releases reported `providerFailure`. The calls of the round over the cap do not run. Retrying such
 a turn would repeat its tools and reach the same cap. `run()` keeps `provider_error_code='tool_round_limit'`.
 
+With `ProsaicRuntime(config, close_at_round_limit=True)` (default `False`) and room for one more request under
+`max_provider_requests`, a turn at the cap instead sends one closing request. On the wire the refused round is
+replaced by the fixed assistant marker `[host: tool round limit reached; the requested tools did not run]`,
+followed by a fixed user message asking for an answer from the tool results already gathered. Tools stay
+declared, so the history's tool calls remain valid, and `tool_choice` is `"none"` (`{"type": "none"}` on the
+Anthropic protocol); an `omlx_tool_call_envelope` grammar is left off that request. Bound rules, guards and
+citations check the answer as any other, and a rule retry keeps tools off. `TurnResult.closed_at_round_limit`
+is `True` once the closing request was sent, so a host can say the answer may be partial. A tool request in
+reply ends the turn at the cap, as without the option. The marker and the closing message never enter
+`CompletedTurn`. Like `provider_retries`, the switch enters the prepared turn's identity only when on.
+
 ## Sent effort evidence
 
 Runtime0.9.18 returns bounded [`reasoning_effort_v1`](sent-reasoning-effort.md) observations. Exact sent controls are separate from requested/default annotations; provider compliance remains unobserved. HTTP call IDs join existing recorder evidence without schema changes. Private durable Result receipts retain this additive metadata.

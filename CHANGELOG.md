@@ -22,6 +22,11 @@
   one more attempt fit the deadline and `max_provider_requests`. Tools that already ran are kept and never run
   again. `TurnResult.provider_retries_used` and `provider_retry_causes` report it. The allowance enters the
   prepared-turn identity only when not 0; with the default, requests and results are byte-identical.
+- Add opt-in `ProsaicRuntime(..., close_at_round_limit=False)`: at the tool-round cap, with room in
+  `max_provider_requests`, a turn sends one request with `tool_choice` `"none"` that asks for an answer from the
+  tool results gathered, instead of failing. Bound rules and guards check that answer as usual;
+  `TurnResult.closed_at_round_limit` reports it. The switch enters the prepared-turn identity only when on; off,
+  requests and results are byte-identical.
 
 ## 0.9.31
 
