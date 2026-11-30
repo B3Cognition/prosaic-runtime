@@ -360,6 +360,9 @@ class TurnResult:
     tool_request_corrections: tuple = ()
     # Why the turn failed (a TurnFailure: closed code and cause, retry hints); None on success. Not persisted.
     failure: object = None
+    # Failed provider requests re-sent under ProsaicRuntime(..., provider_retries=n), and their causes only.
+    provider_retries_used: int = 0
+    provider_retry_causes: tuple = ()
 
 
 @dataclass(frozen=True, init=False)

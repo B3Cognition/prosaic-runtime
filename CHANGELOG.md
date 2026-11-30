@@ -16,6 +16,12 @@
   that retried `providerFailure` stop re-running such turns, which repeated their tools and hit the same cap.
   `budgetExceeded` is already a stored failure code, so records stay valid on current Harness. `run()` keeps
   `provider_error_code='tool_round_limit'`.
+- Add opt-in `ProsaicRuntime(..., provider_retries=0)` (0 to 3; other values refused when the runtime is
+  constructed). A turn re-sends the provider request that failed, with the same bytes, only when the failure is
+  `retryable` and came before output. It waits `max(Retry-After, jittered backoff)`, and only when the wait and
+  one more attempt fit the deadline and `max_provider_requests`. Tools that already ran are kept and never run
+  again. `TurnResult.provider_retries_used` and `provider_retry_causes` report it. The allowance enters the
+  prepared-turn identity only when not 0; with the default, requests and results are byte-identical.
 
 ## 0.9.31
 

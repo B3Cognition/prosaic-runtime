@@ -223,6 +223,17 @@ class _BoundedMixin:
             if self.budget.reported_tokens+max(amounts.values())>self.budget.policy.max_reported_tokens:
                 raise InvocationBudgetExceeded('token_limit')
 
+    def provider_request_available(self):
+        """Whether one more provider request would be admitted now; reserves nothing."""
+        try:
+            if self.budget is not None:
+                self.budget._check_provider()
+            self.check_token_admission()
+            reserve_dispatch(self.execution_budgets, reserve=False, token_reservations=self._request_token_reservations)
+        except (InvocationBudgetExceeded, ToolDeadlineExceeded):
+            return False
+        return time.monotonic() < self.deadline
+
     def before_http_dispatch(self, timeout):
         self.check_boundary()
         timeout = min(timeout, self.deadline - time.monotonic())
@@ -435,7 +446,7 @@ class ProsaicRuntime:
     capabilities |= frozenset({'tool_events_v1', 'tool_results_v1', 'citations_v1', 'parallel_tool_calls_v1', 'sub_agents_v1'})
     def __init__(self, config: RuntimeConfig, *, source=".prosaic", executable="prosaic", custom_tools=None,
                  accounting=None, context_defaults=None, lifecycle=None, guards=None, allow_unbound_guards=False,
-                 rule_retries=1, correct_malformed_tool_calls=False):
+                 rule_retries=1, correct_malformed_tool_calls=False, provider_retries=0):
         self.lifecycle = lifecycle if lifecycle is not None else ExecutionLifecycle()
         if not isinstance(self.lifecycle, ExecutionLifecycle):
             raise TypeError("lifecycle must be an ExecutionLifecycle")
@@ -467,6 +478,10 @@ class ProsaicRuntime:
         if type(rule_retries) is not int or not 0 <= rule_retries <= MAX_RULE_RETRIES:
             raise ValueError(f'rule_retries must be an integer from 0 to {MAX_RULE_RETRIES}')
         self._rule_retries = rule_retries
+        from .provider_retry import MAX_PROVIDER_RETRIES
+        if type(provider_retries) is not int or not 0 <= provider_retries <= MAX_PROVIDER_RETRIES:
+            raise ValueError(f'provider_retries must be an integer from 0 to {MAX_PROVIDER_RETRIES}')
+        self._provider_retries = provider_retries
 
     @property
     def tool_descriptors(self):
@@ -594,6 +609,9 @@ class ProsaicRuntime:
             correction = owned.get('_toolRequestCorrection')
             if correction is not None and correction.issues:
                 turn_result = replace(turn_result, tool_request_corrections=correction.issues)
+            retry = owned.get('_providerRetry')
+            if retry is not None and retry.causes:
+                turn_result = replace(turn_result, provider_retries_used=retry.used, provider_retry_causes=retry.causes)
             hooks = owned.get('_ruleHooks')
             if hooks is not None:
                 return replace(turn_result, **hooks.report())
@@ -1070,6 +1088,10 @@ class ProsaicRuntime:
                         from .tool_request_correction import ToolRequestCorrection
                         backend.tool_request_correction = _turn_prepared['_toolRequestCorrection'] = (
                             ToolRequestCorrection(_budget))
+                    if _turn_prepared.get('providerRetries'):  # Sealed in the prepared turn when not 0.
+                        from .provider_retry import ProviderRetry
+                        backend.provider_retry = _turn_prepared['_providerRetry'] = (
+                            ProviderRetry(_turn_prepared['providerRetries']))
                     ruleset = _turn_prepared.get('_ruleSet')
                     answer_rules = False
                     if ruleset is not None and any(binding.bound for binding in ruleset.bindings):

@@ -660,7 +660,10 @@ default; see [conversation turns](docs/conversations.md).
 
 A failed conversation turn reports `TurnResult.failure`: the closed failure code, a
 closed `cause`, the HTTP status and `Retry-After`, and whether the failure is
-`transient` and safe to re-send (`retryable`). See
+`transient` and safe to re-send (`retryable`). With
+`ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0) a turn re-sends a
+failed provider request itself, only when that is safe, honouring `Retry-After`
+and every budget, without running any tool again. See
 [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
 
 ## Limits and events

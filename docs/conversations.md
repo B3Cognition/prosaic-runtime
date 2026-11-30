@@ -177,10 +177,31 @@ A budget failure that follows a provider error (for example unknown usage under 
 429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
 of `run()` also keeps `retry-after` now, on both protocols.
 
-**The host retries**, if at all. A whole-turn retry repeats tool calls that already ran, so check
-`TurnEvidence.toolAttempts` and your tools' effects first, and do not retry a failure that is not `transient`:
+**Runtime retries** only with `ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0; other values are
+refused when the runtime is constructed). Within one turn Runtime re-sends the exact provider request that
+failed, at most `n` times, and only when the failure is `retryable` and `before_output`. Tool results already in
+the turn are kept and no tool runs again. Each re-send:
+
+- waits `max(Retry-After, backoff)`, where backoff is 0.5 s doubled for each retry, at most 8 s, with 50 to 100 %
+  jitter; cancellation is checked every 0.25 s of the wait;
+- starts only if, after the wait, at least one second of the turn deadline remains and `max_provider_requests`
+  (and any shared or token budget) still admits a request. Otherwise the turn ends at once with the failure it
+  had, `retry_after_s` included, so a `Retry-After` beyond the deadline is reported rather than waited for;
+- is an ordinary provider request: it counts in `providerAttempts`, `max_provider_requests` and the deadline.
+
+`TurnResult.provider_retries_used` counts the re-sends and `provider_retry_causes` lists their causes (never
+bodies or headers). A failed attempt reports no usage, so a recovered turn reports `usageComplete: false`, as
+any turn with a failed attempt does; under a `max_reported_tokens` cap that unknown usage ends the turn with
+`budgetExceeded` before any re-send. The allowance is part of the prepared turn's identity only when it is not
+0, so default turns keep their bytes, and a prepared or frozen turn readmitted under a different allowance is
+refused with `bindingMismatch`. With the default, requests and results are byte-identical to earlier releases.
+
+**The host retries** everything else, if at all. A whole-turn retry repeats tool calls that already ran, so
+check `TurnEvidence.toolAttempts` and your tools' effects first, and do not retry a failure that is not
+`transient`:
 
 ```python
+runtime = ProsaicRuntime(config, custom_tools=tools, provider_retries=2)
 result = runtime.turn(agent, message=message, history=history, policy=policy)
 failure = result.failure
 if failure is not None and failure.transient and result.evidence.to_dict()['toolAttempts'] == 0:

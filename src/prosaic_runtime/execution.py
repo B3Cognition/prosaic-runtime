@@ -173,6 +173,14 @@ class ExecutionBackend:
             if turn_capture is not None:
                 turn_capture.mark_request()  # Output before this point does not belong to this request.
             turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
+            retry = getattr(self, 'provider_retry', None)
+            # Opt-in: re-send these same bytes only when the provider certainly did not process them.
+            while (retry is not None and isinstance(turn_or_result, CliRunResult)
+                   and retry.take(self, turn_or_result, deadline, before_output=turn_capture.before_output)):
+                _progress(f"turn {turn_label}: provider request re-sent "
+                          f"({retry.causes[-1]}, {retry.used}/{retry.allowance})")
+                turn_capture.mark_request()
+                turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
             if isinstance(turn_or_result, CliRunResult):
                 transcript.write(
                     "provider_error",
