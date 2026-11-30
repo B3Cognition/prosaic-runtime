@@ -63,4 +63,3 @@ class RawServer:
     def __exit__(self, *args):
         self.sock.close()
         self.thread.join(timeout=5)
-
