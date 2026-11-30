@@ -388,8 +388,10 @@ default; each is inert until a host registers it and prose binds it.
   are out of scope.
 - `value_in_tool_output` (`before_answer`, `final`; no repair): stated figures
   must come from this turn's tool results. In the answer it checks
-  currency-marked figures and multiples written with `x`; bare numbers are not
-  checked (a documented false negative). Codes may also follow their number
+  currency-marked figures and multiples written with `x`. With the default
+  setting `numbers=marked`, bare numbers are not checked (a documented false
+  negative of that mode); `numbers=all` also checks bare numbers and
+  percentages (see **Bare numbers** below). Codes may also follow their number
   (`5M EUR`); suffix `euro`/`euros` denotes EUR and `cent`/`cents` denotes
   hundredths without inventing a currency code. These fixed words are
   case-insensitive whole words, so `centipedes` and `European` are not markers.
@@ -446,6 +448,63 @@ default; each is inert until a host registers it and prose binds it.
   - **Matching.** A figure matches a source that rounds to it, half up or half
     even, at its written precision and scale; truncation does not count, so
     `EUR 1M` is not supported by 1.9M.
+  - **Bare numbers (`numbers=all`).** Opt in per binding:
+
+    ```markdown
+    - Quote only figures from this turn's tool results.
+      <!-- enforce: value_in_tool_output(numbers="all", on_violation=retry) -->
+    ```
+
+    The marked checks above are unchanged and still run. A bare number is
+    digits with `.`/`,` separators (`1,250` groups thousands; an ambiguous
+    separator is tried both ways, as above), an optional touching sign and an
+    optional `%`, ` %`, ` percent` or ` per cent`. A space does not group
+    thousands in this mode (`1 250` is two numbers). A bare number is supported
+    when this turn's tool results hold:
+    - the same number, as a JSON number or a text field that is wholly that
+      number (`"1,250"`, `"-4"`, `"81%"`); a number written with decimals also
+      matches a source that rounds to it (`4.7` from 4.66), but a whole number
+      must be exact, so 4.66 never supports a count of 5;
+    - for a whole number, the length of a list anywhere in a result (`2
+      shelves` from a two-item list); a list length never supports a
+      percentage;
+    - for `p%`, a fraction in [-1, 1] that rounds to `p` at the written
+      precision, half up or half even (0.81 supports `81%`, 0.8134 supports
+      `81.3%`, 0.79 does not support `81%`), or the same number already a
+      percentage (81 or `"81%"` supports `81%`).
+
+    Signs follow the `sign` setting; a hyphen between numbers (`5-7`) is a
+    range, and a Markdown bullet (`- 5`) is not a minus. Sources skip the same
+    excluded keys as the marked path (`id`, `year`, `date`, ...). Text inside
+    longer prose is not a source (`"about 650 homes"` does not support `650`),
+    and neither are booleans.
+
+    Not figures, never checked: fenced and inline code; citations (`[cite:x]`,
+    `[3]`, `[4, 5]`, `[^1]`); URLs, Markdown link targets and e-mail
+    addresses; dates (`2026-03-01`, `01/03/2026`, `1.3.2026`, `1 March 2026`,
+    `March 31, 2026`), clock times (`10:30`, `17:30:15`, `9am`, `5 pm`) and
+    ratios or scores (`3:2`); dotted versions (`3.2.1`, `v3.2`); standalone
+    four-digit years from 1900 to 2099 (`2,026` and `2026%` are still checked);
+    Markdown ordered-list markers (`1.`, `2)`, also in block quotes and
+    headings); digits that touch letters or are joined to them by `-` or `_`
+    (`A1`, `ABC-000123`, `x_5`, `5th`, `3D`, `10kg`), or follow `#`, `@`, a
+    path `/` or a `.`/`:` after a word (`#4471`, `src/9`, `ISO:2015`); numbers
+    that appear in the user's message this turn (`top 3` when the user asked
+    for the top 3); and a number directly after a word or phrase listed in the
+    optional `exempt_after` setting (`exempt_after=[Python, step]` exempts
+    `Python 3.12` and `Step 4`; case-insensitive whole words, at most 200
+    entries of up to 64 characters, and only with `numbers=all`). Marked
+    figures and x-multiples are checked once, by the marked path. Digits this
+    grammar cannot read (`1,23,456`) are refused rather than skipped. Refused
+    values are the written figure only (sign, digits, separators and percent),
+    so they remain safe to echo in retry feedback, in draft order and capped
+    as before.
+
+    Identity: the guard's version is unchanged. A binding without `numbers`
+    keeps a byte-identical rules fingerprint and identical verdicts; a binding
+    with `numbers=all` differs by its settings, which the fingerprint already
+    hashes. `numbers=marked` written explicitly behaves as the default but, as
+    a different settings object, has its own fingerprint.
   - **Upgrade identity.** Runtime 0.9.15 advances this guard's version to
     `value-in-tool-output-v2`. Its rules fingerprint changes; hosts must
     explicitly readmit affected bindings rather than silently resume under a

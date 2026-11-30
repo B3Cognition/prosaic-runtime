@@ -1,7 +1,10 @@
 """value_in_tool_output: stated figures must come from this turn's tool results.
 
 In the answer, currency-marked amounts and multiples written with x
-(``4.7x``) are checked. Bare numbers are not: a documented false negative.
+(``4.7x``) are checked. With the default setting ``numbers="marked"`` bare
+numbers are not: a documented false negative of that mode. With
+``numbers="all"`` bare numbers and percentages are checked too (see "Bare
+numbers" at the end); the marked checks are unchanged and still run.
 
 A marker is an ISO code from ``DEFAULT_CODES`` (upper case, or lower or title
 case except codes that are ordinary words: TRY, MAD, PEN, COP, RON, CAD, RUB),
@@ -42,8 +45,31 @@ it (half up or half even) at the figure's written precision and scale; the sign
 must agree unless the ``sign`` setting is ``magnitude``. When the data names a
 currency (a ``currency``/``currencyCode`` key on the object or an ancestor, or
 a text figure's marker), a different stated currency is unmatched. No repair.
+
+Bare numbers (``numbers="all"``). A bare number is digits with ``.``/``,``
+separators (``1,250`` groups thousands; both readings of an ambiguous separator
+are tried, as above), an optional touching sign and an optional ``%``,
+`` %``, `` percent`` or `` per cent``. It is supported by this turn's tool
+results when they hold the same number (a JSON number, or a text field that is
+wholly that number) or, for a whole number, the length of a list. A number
+written with decimals also matches a source that rounds to it; a whole number
+must be exact. ``p%`` is supported by a fraction in [-1, 1] that rounds to p at
+the written precision (0.81 supports 81%, 0.8134 supports 81.3%) or by the same
+number already a percentage. Signs follow the ``sign`` setting. Not figures:
+code (fenced blocks and inline spans), citations (``[cite:x]``, ``[3]``,
+``[^1]``), URLs, link targets and e-mail addresses; dates (ISO, numeric with
+``/``, ``.`` or ``-``, and with month names), clock times, ``am``/``pm``
+times and ratios such as ``3:2``; dotted versions (``3.2.1``, ``v3.2``);
+standalone four-digit years from 1900 to 2099; Markdown ordered-list markers;
+digits touching letters or joined to them by ``-`` or ``_`` (``A1``,
+``ABC-000123``, ``5th``, ``10kg``), or after ``#``, ``@`` or a path ``/``;
+numbers that also appear in the user's message; and a number directly after
+a word or phrase in the ``exempt_after`` setting (``Python 3``). Marked
+figures and x-multiples are checked once, by the marked path. Digits this
+grammar cannot read (``1,23,456``) are refused.
 """
 
+import bisect
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 import math
 import re
@@ -111,7 +137,16 @@ _SCHEMA = {
             'items': {'type': 'string', 'minLength': 1, 'maxLength': 8},
         },
         'sign': {'type': 'string', 'enum': ['strict', 'magnitude']},
+        'numbers': {'type': 'string', 'enum': ['marked', 'all']},
+        'exempt_after': {
+            'type': 'array',
+            'minItems': 1,
+            'maxItems': 200,
+            'items': {'type': 'string', 'minLength': 1, 'maxLength': 64, 'pattern': r'^\S(?:[^\n]*\S)?$'},
+        },
     },
+    # exempt_after only means something when bare numbers are checked.
+    'dependentSchemas': {'exempt_after': {'required': ['numbers'], 'properties': {'numbers': {'const': 'all'}}}},
 }
 
 
@@ -320,14 +355,201 @@ def _stated(draft, patterns):
     return sorted(stated, key=lambda item: item[0])
 
 
+# Bare numbers (numbers="all") ------------------------------------------------
+# A bare figure: an optional touching sign, digits with optional "." or "," separators, and an optional percent.
+_BARE = re.compile(
+    r'(?P<sign>[-+−])?(?P<num>\d+(?:[.,]\d+)*)'
+    r'(?P<pct>[  ]?%|[  ](?i:percent|per[  ]cent)(?!\w))?'
+)
+_BARE_WHOLE = re.compile(r'\s*(?P<sign>[-+−])?(?P<num>\d+(?:[.,]\d+)*)(?P<pct>[  ]?%)?\s*')
+_YEARS = (1900, 2099)  # Standalone four-digit years in this range are dates, not figures.
+_MONTHS = (
+    r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?'
+    r'|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?(?![A-Za-z])'
+)
+_CLOCK = r'\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?'
+_MERIDIEM = r'(?:[  ]?(?:[AaPp]\.[Mm]\.|[AaPp][Mm](?![A-Za-z])))'
+# Spans whose digits are never bare figures: code, citations, links, dates, times, versions and list markers.
+_EXEMPT_SPANS = tuple(re.compile(pattern) for pattern in (
+    r'(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$.*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)',  # Fenced code, to its close or the end.
+    r'(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)',  # Inline code on one line.
+    r'\[cite:[A-Za-z0-9_-]{1,128}\]|\[\^[^\]\s]{1,64}\]|\[\d{1,4}(?:[ \t]*[,–-][ \t]*\d{1,4}){0,16}\]',
+    r'(?i)\b(?:[a-z][a-z0-9+.-]{0,31}://|www\.)[^\s<>]+',  # URLs.
+    r'\]\([^)\s]*(?:[ \t]+"[^"\n]*")?\)',  # Markdown link targets.
+    r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+',  # E-mail addresses.
+    r'(?<![\w.])\d{4}-\d{1,2}-\d{1,2}(?:[T ]' + _CLOCK + r')?(?!\w)',  # ISO dates and timestamps.
+    r'(?<![\w.,])\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}(?![\w])',  # 01/03/2026, 1.3.2026, 01-03-2026.
+    r'(?<![\w.])\d{1,2}(?:st|nd|rd|th)?[ \t]+(?:of[ \t]+)?' + _MONTHS + r'(?:,?[ \t]+\d{4}(?!\d))?',
+    r'(?<![A-Za-z])' + _MONTHS + r'[ \t]+\d{1,2}(?:st|nd|rd|th)?(?!\d)(?:,?[ \t]+\d{4}(?!\d))?',
+    r'(?<![\w.:])' + _CLOCK + _MERIDIEM + r'?(?![\w:])',  # 10:30, 17:30:15, 9:00 pm.
+    r'(?<![\w.])\d{1,2}' + _MERIDIEM,  # 9am, 5 pm, 6 p.m.
+    r'(?<![\w.:])\d+:\d+(?![\w:])',  # Ratios and scores (3:2) name a relation, not a quantity.
+    r'(?<![\w.])[vV]?\d+(?:\.\d+){2,}(?!\w)',  # Dotted versions; v-prefixed ones are identifiers.
+    r'(?m)^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+)?\d{1,9}[.)](?=[ \t]|$)',  # Markdown ordered-list markers.
+))
+
+
+def _mask(text, patterns):
+    """Bytearray over text: 1 where a digit is inside an exempt span or a marked figure."""
+    mask = bytearray(len(text))
+    spans = [match.span() for pattern in _EXEMPT_SPANS for match in pattern.finditer(text)]
+    prefixed, suffixed = patterns[0], patterns[1]
+    spans.extend(match.span() for scanner in (prefixed, suffixed, _MULTIPLE) for match in scanner.finditer(text))
+    for start, end in spans:
+        mask[start:end] = b'\x01' * (end - start)
+    return mask
+
+
+def _word(char):
+    return bool(char) and (char.isalnum() or char == '_')
+
+
+def _identifier(text, start, end, percent):
+    """True when the digits are part of an identifier, path, ordinal or unit rather than a figure."""
+    # A text edge reads as a space, so an empty string is never "in" the character sets below.
+    before = text[start - 1] if start else ' '
+    before2 = text[start - 2] if start > 1 else ' '
+    after = text[end] if end < len(text) else ' '
+    after2 = text[end + 1] if end + 1 < len(text) else ' '
+    if before.isalnum() or (before == '_' and _word(before2)):  # A1, v3, x_5 (not _emphasis_).
+        return True
+    if before in '-‐‑' and before2.isalpha():  # ABC-000123, item-7
+        return True
+    if before in '#@' or (before in '/\\' and not before2.isdigit()) or (before in '.:' and _word(before2)):
+        return True
+    if percent:
+        return False
+    return after.isalnum() or (after == '_' and _word(after2))  # 5th, 3D, 10kg, 5_000
+
+
+def _bare_tokens(text):
+    """(start, end, negative, readings or None, percent, digits start, digits end, written) per bare figure."""
+    for match in _BARE.finditer(text):
+        sign, start = match['sign'], match.start()
+        previous = text[start - 1] if start else ' '
+        if sign and (_word(previous) or previous in ')]'):
+            sign, start = None, match.start('num')  # 3-5 is a range, ABC-12 an identifier: not a sign.
+        num = match['num']
+        if num.count('.') >= 2 and ',' not in num:
+            continue  # A dotted version or date the span patterns did not claim.
+        readings = _readings(num) or None
+        yield start, match.end(), (sign or '+') != '+', readings, bool(match['pct']), match.start('num'), \
+            match.end('num'), text[start:match.end()][:_MAX_WRITTEN]
+
+
+def _after_exempt_word(text, start, words):
+    """True when the number follows one of ``exempt_after`` (case-insensitive, whole words)."""
+    head = text[max(0, start - 160):start]
+    stripped = head.rstrip(' \t *_')
+    if not words or len(stripped) == len(head):
+        return False
+    lowered = stripped.lower()
+    for word in words:
+        word = word.lower()
+        if lowered.endswith(word) and not _word(lowered[len(lowered) - len(word) - 1:len(lowered) - len(word)]):
+            return True
+    return False
+
+
+def _bare_sources(results):
+    """(numbers, list lengths) as Decimals from this turn's tool results."""
+    numbers, lengths = [], []
+    stack = list(results)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(
+                value for key, value in node.items() if not _excluded(key) and not _CURRENCY_KEY.fullmatch(key)
+            )
+        elif isinstance(node, list):
+            lengths.append(Decimal(len(node)))
+            stack.extend(node)
+        elif isinstance(node, bool) or node is None:
+            continue
+        elif isinstance(node, int) or (isinstance(node, float) and math.isfinite(node)):
+            numbers.append(Decimal(str(node)))
+        elif isinstance(node, str):
+            whole = _BARE_WHOLE.fullmatch(node)
+            if whole:
+                negative = (whole['sign'] or '+') != '+'
+                numbers.extend(-value if negative else value for value, _ in _readings(whole['num']) or ())
+    return numbers, lengths
+
+
+def _message_values(message):
+    """Magnitudes of every bare figure the user wrote: restating them is not a claim about data."""
+    if not isinstance(message, str):
+        return frozenset()
+    return frozenset(
+        value for *_, readings, _, _, _, _ in _bare_tokens(message) if readings for value, _ in readings
+    )
+
+
+def _near(ordered, target, decimals, scale, *, fraction=False):
+    """Sources (sorted) that may round to target at its written precision: a bisected window, checked exactly."""
+    half = Decimal(1).scaleb(-decimals) / 2
+    low, high = (target - half) * scale, (target + half) * scale
+    window = ordered[bisect.bisect_left(ordered, min(low, high)):bisect.bisect_right(ordered, max(low, high))]
+    return any(_matches(target, decimals, scale, source) for source in window if not fraction or abs(source) <= 1)
+
+
+def _bare_supported(readings, negative, percent, ordered, exact):
+    for value, decimals in readings:
+        target = -value if negative else value
+        if percent:
+            # A fraction in [-1, 1] read as a percentage, or the same number already a percentage.
+            if _near(ordered, target, decimals, Decimal('0.01'), fraction=True):
+                return True
+            if _near(ordered, target, decimals, Decimal(1)):
+                return True
+        elif decimals == 0:
+            if target in exact:
+                return True
+        elif _near(ordered, target, decimals, Decimal(1)):
+            return True
+    return False
+
+
+def _bare_refused(context, patterns, magnitude):
+    """(position, written) for every bare number or percentage the tool results do not support."""
+    draft = context.draft
+    settings = context.settings
+    words = tuple(settings.get('exempt_after') or ())
+    mask = _mask(draft, patterns)
+    user_values = _message_values(context.user_message)
+    numbers, lengths = _bare_sources(context.tool_results)
+    if magnitude:
+        numbers = [abs(number) for number in numbers]
+    ordered, exact = sorted(numbers), frozenset(numbers) | frozenset(lengths)
+    refused = []
+    for start, end, negative, readings, percent, num_start, num_end, written in _bare_tokens(draft):
+        if mask[num_start] or _identifier(draft, num_start, num_end, percent):
+            continue
+        if readings is None:
+            refused.append((start, written))  # Digits this grammar cannot read: refused, never salvaged.
+            continue
+        if magnitude:
+            negative = False
+        num = draft[num_start:num_end]
+        if not negative and not percent and num.isdigit() and len(num) == 4 and _YEARS[0] <= int(num) <= _YEARS[1]:
+            continue
+        if _after_exempt_word(draft, start, words):
+            continue
+        if any(value in user_values for value, _ in readings):
+            continue
+        if not _bare_supported(readings, negative, percent, ordered, exact):
+            refused.append((start, written))
+    return refused
+
+
 def _check(stage, context):
     patterns = _patterns(context.settings.get('currencies'))
     magnitude = context.settings.get('sign') == 'magnitude'
     sources = _sources(context.tool_results, patterns)
     refused = []
-    for _, written, currency, figure, kind in _stated(context.draft, patterns):
+    for start, written, currency, figure, kind in _stated(context.draft, patterns):
         if figure is None:
-            refused.append(written)  # A marked figure in a format this guard cannot read.
+            refused.append((start, written))  # A marked figure in a format this guard cannot read.
             continue
         readings, scale, negative = figure
         kinds = ('number', kind)
@@ -340,7 +562,11 @@ def _check(stage, context):
             for source in pool
         )
         if not supported:
-            refused.append(written)
+            refused.append((start, written))
+    if context.settings.get('numbers') == 'all':
+        refused.extend(_bare_refused(context, patterns, magnitude))
+        refused.sort(key=lambda item: item[0])  # Stable: marked mode keeps its exact order.
+    refused = [written for _, written in refused]
     if not refused:
         return Verdict(True)
     return Verdict(
