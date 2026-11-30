@@ -469,9 +469,20 @@ default; each is inert until a host registers it and prose binds it.
       number (`"1,250"`, `"-4"`, `"81%"`); a number written with decimals also
       matches a source that rounds to it (`4.7` from 4.66), but a whole number
       must be exact, so 4.66 never supports a count of 5;
-    - for a whole number, the length of a list anywhere in a result (`2
-      shelves` from a two-item list); a list length never supports a
-      percentage;
+    - for a whole number, the length of a list that the word directly after
+      the number names. That word follows the number with at most one space,
+      tab, no-break space or hyphen (`2 shelves`, `2-shelves`; not
+      `2 open shelves` or `**2** shelves`). It names a list when, compared in
+      lower case, it equals the list's key or the key's last word (`_`, `-`
+      and camelCase split words, so `open_orders` and `openOrders` end in
+      `orders`), allowing for a plural ending on either side (`s`, `es`,
+      `ies` for `y`): `2 orders` from `"orders": [...]` or `"order": [...]`,
+      `3 categories` from `"category": [...]`. A tool result that is itself a
+      list supports its length before any word (`3 results`). A list nested
+      directly in another list has no key and gives no length. So with
+      `{"orders": [{"tags": ["a", "b", "c"]}, {"tags": []}]}`, `2 orders` and
+      `3 tags` pass, but `3 orders` and `0 errors` are refused. A list length
+      never supports a percentage;
     - for `p%`, a fraction in [-1, 1] that rounds to `p` at the written
       precision, half up or half even (0.81 supports `81%`, 0.8134 supports
       `81.3%`, 0.79 does not support `81%`), or the same number already a
@@ -497,12 +508,34 @@ default; each is inert until a host registers it and prose binds it.
     for the top 3); and a number directly after a word or phrase listed in the
     optional `exempt_after` setting (`exempt_after=[Python, step]` exempts
     `Python 3.12` and `Step 4`; case-insensitive whole words, at most 200
-    entries of up to 64 characters, and only with `numbers=all`). Marked
+    entries of up to 64 characters, and only with `numbers=all`). Directly
+    after means separated only by spaces, tabs, no-break spaces and Markdown
+    emphasis marks `*` and `_` (`Python 3`, `**Python** 3`); any other
+    character breaks the link, so `Python: 3`, `Python (3)` and a number on
+    the next line are still checked. Marked
     figures and x-multiples are checked once, by the marked path. Digits this
     grammar cannot read (`1,23,456`) are refused rather than skipped. Refused
     values are the written figure only (sign, digits, separators and percent),
     so they remain safe to echo in retry feedback, in draft order and capped
     as before.
+
+    Known refusals with `numbers=all`. These honest figures are refused; state
+    them in a form the tool results hold, or keep the binding on `marked`:
+    - sums and other derived totals: `7 in total` from `[{"n": 3}, {"n": 4}]`;
+    - percentages above 100% from a ratio: `150%` from 1.5 (only fractions in
+      [-1, 1] are read as percentages; 150 supports it);
+    - space, no-break space or apostrophe thousands separators: `1 250`,
+      `1'250` are read as two numbers, `1` and `250`, and a text source
+      `"1 250"` is not a number;
+    - direction words against a signed source under `sign=strict`: `fell by
+      4` against -4 (`sign=magnitude` accepts it);
+    - season spans: `2025/26` refuses `26`;
+    - an en dash used as a minus: `–3` is read as `3`, so -3 does not
+      support it;
+    - fractions written with a slash: `1/2` against 0.5 refuses `1` and `2`.
+
+    A decimal written with trailing zeros is not refused: `10.30` is supported
+    by 10.3 (a number or `"10.30"`) and `10.3` by `"10.30"`.
 
     Identity: the guard's version is unchanged. A binding without `numbers`
     keeps a byte-identical rules fingerprint and identical verdicts; a binding

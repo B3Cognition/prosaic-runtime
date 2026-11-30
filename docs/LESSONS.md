@@ -19,3 +19,14 @@
 - Prevention: only interpret text in the places a format is written (tool messages and `tool_result` blocks).
   Treat a value past the digest bounds as a non-match, since every staged projection fits them. Readers of the
   final request must never fail the request over content they don't own.
+
+## Any list length supported any small count with numbers=all (PR #56 review)
+
+- What: with `value_in_tool_output(numbers="all")`, a whole number in the answer passed whenever some list at any
+  depth had that many items. `3 orders were placed` passed against two orders because one order had three tags,
+  and `0 errors` passed from any empty list.
+- Root cause: list lengths were pooled with the result's numbers, with no link to what the list held or to what
+  the answer was counting.
+- Prevention: a derived source (a length, a size, a computed figure) must be tied to the claim it supports. A list
+  length now supports a number only when the word right after the number names the list's key (or any word for a
+  tool result that is itself a list). Test new evidence sources with a decoy of the same value in an unrelated place.

@@ -53,7 +53,13 @@ are tried, as above), an optional touching sign and an optional ``%``,
 ``thousand``/``million``/``billion``/``trillion`` scales it (the unscaled number
 also supports it). It is supported by this turn's tool
 results when they hold the same number (a JSON number, or a text field that is
-wholly that number) or, for a whole number, the length of a list. A number
+wholly that number) or, for a whole number, the length of a list named by the
+word directly after the number (at most one space, tab, no-break space or
+hyphen between). The word names a list when, in lower case and allowing a
+plural ending ``s``/``es``/``ies`` on either side, it equals the list's key
+or the key's last word (``2 orders`` from ``orders`` or ``open_orders``); a
+tool result that is itself a list supports its length before any word, and a
+list directly inside a list gives no length. A number
 written with decimals also matches a source that rounds to it; a whole number
 must be exact. ``p%`` is supported by a fraction in [-1, 1] that rounds to p at
 the written precision (0.81 supports 81%, 0.8134 supports 81.3%) or by the same
@@ -66,7 +72,9 @@ standalone four-digit years from 1900 to 2099; Markdown ordered-list markers;
 digits touching letters or joined to them by ``-`` or ``_`` (``A1``,
 ``ABC-000123``, ``5th``, ``10kg``), or after ``#``, ``@`` or a path ``/``;
 numbers that also appear in the user's message; and a number directly after
-a word or phrase in the ``exempt_after`` setting (``Python 3``). Marked
+a word or phrase in the ``exempt_after`` setting (``Python 3``), separated
+from it only by spaces, tabs, no-break spaces and ``*``/``_`` emphasis marks
+(``Python: 3`` and ``Python (3)`` are still checked). Marked
 figures and x-multiples are checked once, by the marked path. Digits this
 grammar cannot read (``1,23,456``) are refused.
 """
@@ -367,6 +375,9 @@ _BARE = re.compile(
 _BARE_WHOLE = re.compile(r'\s*(?P<sign>[-+−])?(?P<num>\.\d+|\d+(?:[.,]\d+)*)(?P<pct>[  ]?%)?\s*')
 # A scale word after a bare number (5 million, 1.2 billion) multiplies it, as on the marked path.
 _BARE_SCALE = re.compile(r'(?:[ \t ]{1,3}|-)(?i:(?P<word>thousand|million|billion|trillion)s?)(?![A-Za-z])')
+# The word directly after a whole number (one space, tab, no-break space or hyphen between): a list's length supports
+# the number only when this word names the list.
+_NEXT_WORD = re.compile(r'[ \t\xa0-]?(?P<word>[^\W\d_]+)')
 _YEARS = (1900, 2099)  # Standalone four-digit years in this range are dates, not figures.
 _MONTHS = (
     r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?'
@@ -445,7 +456,11 @@ def _bare_tokens(text):
 
 
 def _after_exempt_word(text, start, words):
-    """True when the number follows one of ``exempt_after`` (case-insensitive, whole words)."""
+    """True when the number follows one of ``exempt_after`` (case-insensitive, whole words).
+
+    Only spaces, tabs, no-break spaces and ``*``/``_`` emphasis may separate them, at least one: ``Python 3`` and
+    ``**Python** 3`` are exempt, ``Python: 3``, ``Python (3)`` and a number on the next line are not.
+    """
     head = text[max(0, start - 160):start]
     stripped = head.rstrip(' \t *_')
     if not words or len(stripped) == len(head):
@@ -458,19 +473,46 @@ def _after_exempt_word(text, start, words):
     return False
 
 
+def _forms(word):
+    """A lower-case word and its singular readings: orders -> order, boxes -> box, categories -> category."""
+    forms = {word}
+    if word.endswith('ies') and len(word) > 3:
+        forms.add(word[:-3] + 'y')
+    if word.endswith('es') and len(word) > 2:
+        forms.add(word[:-2])
+    if word.endswith('s') and len(word) > 1:
+        forms.add(word[:-1])
+    return forms
+
+
+def _list_names(key):
+    """Forms a following word may take to name the list under key: the whole key or its last word (open_orders)."""
+    words = _WORDS.findall(key)
+    names = _forms(key.lower())
+    if words:
+        names |= _forms(words[-1].lower())
+    return frozenset(names)
+
+
 def _bare_sources(results):
-    """(numbers, list lengths) as Decimals from this turn's tool results."""
-    numbers, lengths = [], []
-    stack = list(results)
+    """(numbers, list lengths) from this turn's tool results.
+
+    Lengths map a Decimal length to the names of the lists that have it; ``None`` names a tool result that is itself
+    a list. A list nested directly in another list has no name and gives no length.
+    """
+    numbers, lengths = [], {}
+    stack = [(result, None, True) for result in results]
     while stack:
-        node = stack.pop()
+        node, key, top = stack.pop()
         if isinstance(node, dict):
             stack.extend(
-                value for key, value in node.items() if not _excluded(key) and not _CURRENCY_KEY.fullmatch(key)
+                (value, name, False) for name, value in node.items()
+                if not _excluded(name) and not _CURRENCY_KEY.fullmatch(name)
             )
         elif isinstance(node, list):
-            lengths.append(Decimal(len(node)))
-            stack.extend(node)
+            if top or key is not None:
+                lengths.setdefault(Decimal(len(node)), set()).add(None if top else key)
+            stack.extend((item, None, False) for item in node)
         elif isinstance(node, bool) or node is None:
             continue
         elif isinstance(node, int) or (isinstance(node, float) and math.isfinite(node)):
@@ -500,7 +542,15 @@ def _near(ordered, target, decimals, scale, *, fraction=False):
     return any(_matches(target, decimals, scale, source) for source in window if not fraction or abs(source) <= 1)
 
 
-def _bare_supported(readings, negative, percent, ordered, exact):
+def _length_supported(target, lengths, following):
+    """True when a list of this length is named by the word after the number (any word for a top-level list)."""
+    if following is None:
+        return False
+    forms = _forms(following)
+    return any(key is None or not forms.isdisjoint(_list_names(key)) for key in lengths.get(target, ()))
+
+
+def _bare_supported(readings, negative, percent, ordered, exact, lengths, following):
     for value, decimals in readings:
         target = -value if negative else value
         if percent:
@@ -510,7 +560,7 @@ def _bare_supported(readings, negative, percent, ordered, exact):
             if _near(ordered, target, decimals, Decimal(1)):
                 return True
         elif decimals == 0:
-            if target in exact:
+            if target in exact or _length_supported(target, lengths, following):
                 return True
         elif _near(ordered, target, decimals, Decimal(1)):
             return True
@@ -527,7 +577,7 @@ def _bare_refused(context, patterns, magnitude):
     numbers, lengths = _bare_sources(context.tool_results)
     if magnitude:
         numbers = [abs(number) for number in numbers]
-    ordered, exact = sorted(numbers), frozenset(numbers) | frozenset(lengths)
+    ordered, exact = sorted(numbers), frozenset(numbers)
     refused = []
     for start, end, negative, readings, percent, num_start, num_end, written in _bare_tokens(draft):
         if mask[num_start] or _identifier(draft, num_start, num_end, percent):
@@ -551,7 +601,9 @@ def _bare_refused(context, patterns, magnitude):
             factor = Decimal(10) ** _SCALES[scale['word'].lower()]
             if any(_near(ordered, -value if negative else value, decimals, factor) for value, decimals in readings):
                 continue
-        if not _bare_supported(readings, negative, percent, ordered, exact):
+        following = None if percent else _NEXT_WORD.match(draft, end)
+        following = following and following['word'].lower()
+        if not _bare_supported(readings, negative, percent, ordered, exact, lengths, following):
             refused.append((start, written))
     return refused
 

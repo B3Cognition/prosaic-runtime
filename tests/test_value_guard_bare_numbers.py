@@ -77,6 +77,40 @@ def test_a_list_length_counts_only_for_a_list_and_nested_lists_count_too():
     assert refused('2 rows', results) == ('2',)  # A dict's size is not a count.
 
 
+ORDERS = {'orders': [{'id': 1, 'tags': ['a', 'b', 'c']}, {'id': 2, 'tags': []}]}
+LETTERS = ['a', 'b', 'c']
+
+
+@pytest.mark.parametrize('draft,results,ok', [
+    ('3 orders were placed', (ORDERS,), False),  # Only a nested tags list has three items.
+    ('2 orders were placed', (ORDERS,), True),
+    ('3 tags', (ORDERS,), True),
+    ('0 errors', ({'tags': []},), False),  # Any empty list is not a count of errors.
+    ('0 errors', ({'errors': []},), True),
+    ('2 shelves', (SHELVES,), True),
+    ('2 orders', ({'open_orders': ['a', 'b']},), True),  # The key's last word.
+    ('2 orders', ({'openOrders': ['a', 'b']},), True),
+    ('3 order', ({'orders': LETTERS},), True),
+    ('3 Orders', ({'orders': LETTERS},), True),
+    ('3 boxes', ({'box': LETTERS},), True),
+    ('3 categories', ({'category': LETTERS},), True),
+    ('3-orders', ({'orders': LETTERS},), True),
+    ('3 open orders', ({'orders': LETTERS},), False),  # Only the word directly after counts.
+    ('**3** orders', ({'orders': LETTERS},), False),
+    ('3 orders', ({'items': LETTERS},), False),
+    ('3 results', (LETTERS,), True),  # A tool result that is itself a list: any following word.
+    ('There were 3.', (LETTERS,), False),  # But some word must follow.
+    ('2 rows', ([['a'], ['b', 'c']],), True),
+    ('1 rows', ([['a'], ['b', 'c']],), False),  # A list directly inside a list has no key.
+])
+def test_a_list_length_supports_a_number_only_when_the_next_word_names_the_list(draft, results, ok):
+    assert run(draft, results).ok is ok
+
+
+def test_numbers_that_are_values_still_pass_whatever_follows():
+    assert run('3 orders were placed', ({'orders': [{'n': 3}]},)).ok
+
+
 def test_strings_that_are_wholly_a_number_are_sources_but_numbers_inside_prose_are_not():
     results = ({'total': '1,250', 'neg': '-4', 'pct': '81%', 'note': 'about 650 homes'},)
     assert run('1,250 visits, -4 net, 81% share', results).ok
@@ -146,6 +180,33 @@ def test_percentages(draft, source, ok):
     assert run(f'Share is {draft} today.', ({'share': source},)).ok is ok
 
 
+@pytest.mark.parametrize('draft,source', [
+    ('10.30', 10.3), ('10.30', '10.30'), ('10.3', '10.30'), ('10.300', 10.3), ('10.3', 10.30),
+])
+def test_trailing_zeros_in_a_decimal_are_supported(draft, source):
+    assert run(f'Price {draft} today.', ({'price': source},)).ok
+
+
+@pytest.mark.parametrize('draft,results,values', [
+    ('7 in total', ([{'n': 3}, {'n': 4}],), ('7',)),
+    ('Share is 150%.', ({'ratio': 1.5},), ('150%',)),
+    ('1 250 visits', ({'visits': 1250},), ('1', '250')),
+    ('1\xa0250 visits', ({'visits': 1250},), ('1', '250')),
+    ("1'250 visits", ({'visits': 1250},), ('1', '250')),
+    ('1,250 visits', ({'visits': '1 250'},), ('1,250',)),
+    ('Sales fell by 4 units', ({'change': -4},), ('4',)),
+    ('The 2025/26 season', ({'n': 1},), ('26',)),
+    ('Change \u20133 units', ({'change': -3},), ('3',)),
+    ('About 1/2 of them', ({'share': 0.5},), ('1', '2')),
+])
+def test_documented_known_refusals(draft, results, values):
+    assert refused(draft, results) == values
+
+
+def test_a_direction_word_passes_under_magnitude():
+    assert run('Sales fell by 4 units', ({'change': -4},), sign='magnitude').ok
+
+
 def test_a_fraction_beyond_one_is_not_a_percentage_source():
     assert not run('Share is 150%.', ({'share': 1.5},)).ok
     assert run('Share is 150%.', ({'share': 150},)).ok
@@ -206,6 +267,14 @@ def test_exempt_after_words_name_things_rather_than_count_them():
     assert refused('Built with CPython 3', exempt_after=['Python']) == ('3',)  # Not a suffix of a word.
     assert run('Release **Phase** 2', exempt_after=['phase']).ok
     assert run('ISO standard 9001 applies', exempt_after=['ISO standard']).ok
+
+
+@pytest.mark.parametrize('draft,ok', [
+    ('Python 3', True), ('Python\t3', True), ('Python\xa03', True), ('**Python** 3', True),
+    ('Python: 3', False), ('Python (3)', False), ('Python - 3', False), ('Python\n3', False),
+])
+def test_exempt_after_allows_only_spaces_tabs_and_emphasis_between(draft, ok):
+    assert run(draft, ({'n': 1},), exempt_after=['Python']).ok is ok
 
 
 @pytest.mark.parametrize('draft', [
