@@ -27,6 +27,9 @@
   tool results gathered, instead of failing. Bound rules and guards check that answer as usual;
   `TurnResult.closed_at_round_limit` reports it. The switch enters the prepared-turn identity only when on; off,
   requests and results are byte-identical.
+- Fix native process cleanup on macOS: a run whose agent had just exited could fail with `PermissionError`
+  because Darwin briefly denies signals to an exiting process group. Cleanup now waits up to one second for the
+  leader to exit and retries; a leader that keeps running, or a denial that lasts longer, is still raised.
 
 ## 0.9.31
 
