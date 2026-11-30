@@ -49,7 +49,9 @@ a text figure's marker), a different stated currency is unmatched. No repair.
 Bare numbers (``numbers="all"``). A bare number is digits with ``.``/``,``
 separators (``1,250`` groups thousands; both readings of an ambiguous separator
 are tried, as above), an optional touching sign and an optional ``%``,
-`` %``, `` percent`` or `` per cent``. It is supported by this turn's tool
+`` %``, `` percent`` or `` per cent``; ``.5`` is one figure, and a following
+``thousand``/``million``/``billion``/``trillion`` scales it (the unscaled number
+also supports it). It is supported by this turn's tool
 results when they hold the same number (a JSON number, or a text field that is
 wholly that number) or, for a whole number, the length of a list. A number
 written with decimals also matches a source that rounds to it; a whole number
@@ -357,11 +359,14 @@ def _stated(draft, patterns):
 
 # Bare numbers (numbers="all") ------------------------------------------------
 # A bare figure: an optional touching sign, digits with optional "." or "," separators, and an optional percent.
+# A leading-dot decimal (.5) is one figure, 0.5, not the digits after a dot.
 _BARE = re.compile(
-    r'(?P<sign>[-+−])?(?P<num>\d+(?:[.,]\d+)*)'
+    r'(?P<sign>[-+−])?(?P<num>(?<![\d.,])\.\d+|\d+(?:[.,]\d+)*)'
     r'(?P<pct>[  ]?%|[  ](?i:percent|per[  ]cent)(?!\w))?'
 )
-_BARE_WHOLE = re.compile(r'\s*(?P<sign>[-+−])?(?P<num>\d+(?:[.,]\d+)*)(?P<pct>[  ]?%)?\s*')
+_BARE_WHOLE = re.compile(r'\s*(?P<sign>[-+−])?(?P<num>\.\d+|\d+(?:[.,]\d+)*)(?P<pct>[  ]?%)?\s*')
+# A scale word after a bare number (5 million, 1.2 billion) multiplies it, as on the marked path.
+_BARE_SCALE = re.compile(r'(?:[ \t ]{1,3}|-)(?i:(?P<word>thousand|million|billion|trillion)s?)(?![A-Za-z])')
 _YEARS = (1900, 2099)  # Standalone four-digit years in this range are dates, not figures.
 _MONTHS = (
     r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?'
@@ -375,7 +380,9 @@ _EXEMPT_SPANS = tuple(re.compile(pattern) for pattern in (
     r'(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)',  # Inline code on one line.
     r'\[cite:[A-Za-z0-9_-]{1,128}\]|\[\^[^\]\s]{1,64}\]|\[\d{1,4}(?:[ \t]*[,–-][ \t]*\d{1,4}){0,16}\]',
     r'(?i)\b(?:[a-z][a-z0-9+.-]{0,31}://|www\.)[^\s<>]+',  # URLs.
-    r'\]\([^)\s]*(?:[ \t]+"[^"\n]*")?\)',  # Markdown link targets.
+    # Markdown link targets, one level of parentheses. "(" is excluded from the run, so a draft of many "](" never
+    # rescans to its end (that was quadratic: 64 KB took 19 s).
+    r'\]\((?:[^()\s]|\([^()\s]*\))*(?:[ \t]+"[^"\n]*")?\)',
     r'(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+',  # E-mail addresses.
     r'(?<![\w.])\d{4}-\d{1,2}-\d{1,2}(?:[T ]' + _CLOCK + r')?(?!\w)',  # ISO dates and timestamps.
     r'(?<![\w.,])\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}(?![\w])',  # 01/03/2026, 1.3.2026, 01-03-2026.
@@ -537,6 +544,13 @@ def _bare_refused(context, patterns, magnitude):
             continue
         if any(value in user_values for value, _ in readings):
             continue
+        scale = None if percent else _BARE_SCALE.match(draft, end)
+        if scale is not None:
+            # 5 million: the scaled number, rounded at its written precision as marked figures are; the unscaled
+            # number (a tool reporting in millions) still supports it below.
+            factor = Decimal(10) ** _SCALES[scale['word'].lower()]
+            if any(_near(ordered, -value if negative else value, decimals, factor) for value, decimals in readings):
+                continue
         if not _bare_supported(readings, negative, percent, ordered, exact):
             refused.append((start, written))
     return refused

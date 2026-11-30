@@ -229,6 +229,39 @@ def test_identifiers_dates_and_times_are_not_figures(draft):
     assert run(draft, ({'x': 1},)).ok, draft
 
 
+@pytest.mark.parametrize('draft, source, ok', [
+    ('The city has 5 million residents.', 5_000_000, True),
+    ('Revenue was 1.2 billion.', 1_234_567_890, True),
+    ('About 5 thousand users.', 5000, True),
+    ('A fall of -2.5 million.', -2_500_000, True),
+    ('A 5-million budget.', 5_000_000, True),
+    ('The city has 5 million residents.', 5, True),  # A tool reporting in millions.
+    ('The city has 7 million residents.', 5_000_000, False),
+    ('Revenue was 1.2 billion.', 1_300_000_000, False),
+])
+def test_a_scale_word_multiplies_a_bare_number(draft, source, ok):
+    assert run(draft, ({'n': source},)).ok is ok
+
+
+@pytest.mark.parametrize('draft, source, ok', [
+    ('A ratio of .5 here.', 0.5, True),
+    ('A ratio of -.5 here.', -0.5, True),
+    ('A ratio of .5 here.', 5, False),
+    ('A ratio of 0.5 here.', '.5', True),
+])
+def test_a_leading_dot_decimal_is_one_figure(draft, source, ok):
+    assert run(draft, ({'n': source},)).ok is ok
+
+
+def test_many_link_openers_do_not_rescan_the_draft():
+    import time
+
+    started = time.perf_counter()
+    assert run('](' * 32_000).ok  # About 64 KB; quadratic before, about 19 s.
+    assert time.perf_counter() - started < 5
+    assert refused('See [9 items](docs/a_(1) "9 too") and [w](https://x.test/A_(2)).') == ('9',)
+
+
 def test_marked_figures_and_multiples_are_checked_once_by_the_marked_path():
     results = ({'amount': 900, 'ratio': 4.66},)
     assert run('Worth EUR 900 at 4.7x.', results).ok

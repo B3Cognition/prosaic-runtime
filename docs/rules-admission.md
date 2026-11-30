@@ -459,7 +459,11 @@ default; each is inert until a host registers it and prose binds it.
     digits with `.`/`,` separators (`1,250` groups thousands; an ambiguous
     separator is tried both ways, as above), an optional touching sign and an
     optional `%`, ` %`, ` percent` or ` per cent`. A space does not group
-    thousands in this mode (`1 250` is two numbers). A bare number is supported
+    thousands in this mode (`1 250` is two numbers). A leading-dot decimal
+    (`.5`) is one figure. A following `thousand`, `million`, `billion` or
+    `trillion` scales the number (`5 million`, `1.2 billion`), which a source
+    then supports when it rounds to it at the written precision, as for marked
+    figures; the unscaled number also supports it. A bare number is supported
     when this turn's tool results hold:
     - the same number, as a JSON number or a text field that is wholly that
       number (`"1,250"`, `"-4"`, `"81%"`); a number written with decimals also
