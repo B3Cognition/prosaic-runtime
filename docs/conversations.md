@@ -161,7 +161,7 @@ the host:
 | `providerFailure` | `other` | An unhonoured tool choice, an unsupported stop reason, an unreadable credential file and similar | no | no |
 | `invalidToolRequest` | `malformedReply` | The provider's reply or stream could not be parsed | yes | no |
 | `invalidToolRequest` | `toolRequest` | The model's tool batch failed admission | no | no |
-| `incompleteGeneration` | `connection` | A stream ended before its terminal event | yes | no |
+| `incompleteGeneration` | `connection` | An OpenAI-compatible stream ended before its terminal event (on the Anthropic protocol this is `invalidToolRequest` / `malformedReply`, as before) | yes | no |
 | `incompleteGeneration` | `incompleteGeneration` | The output budget ran out (`length`, `max_tokens`); the same budget would truncate again | no | no |
 | `timeout` | `timeout` | The turn deadline or a provider read timeout | yes | no |
 | `budgetExceeded` | `toolRoundLimit` | The model asked for more tool rounds than `max_tool_rounds` | no | no |
@@ -172,6 +172,10 @@ the host:
 | `contextLimit`, `inputLimit`, `outputLimit` | `limit` | A size limit | no | no |
 | `toolEffectUncertain`, `toolJournalFailure`, `toolFailure`, `invalidToolResult`, `evidenceUseDenied` | `tool` | Tool execution or evidence | no | no |
 | Any other code | `other` | | no | no |
+
+HTTP 503 is treated as "not processed", as the status defines. A gateway or proxy in front of the provider can
+also return 503 after its upstream failed part-way through a request. A re-send then never re-runs a tool, but
+the provider may bill both requests. Keep `provider_retries` at 0 where such a proxy is in use and that matters.
 
 A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
 429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
@@ -220,7 +224,9 @@ declared, so the history's tool calls remain valid, and `tool_choice` is `"none"
 Anthropic protocol); an `omlx_tool_call_envelope` grammar is left off that request. Bound rules, guards and
 citations check the answer as any other, and a rule retry keeps tools off. `TurnResult.closed_at_round_limit`
 is `True` once the closing request was sent, so a host can say the answer may be partial. A tool request in
-reply ends the turn at the cap, as without the option. The marker and the closing message never enter
+reply ends the turn at the cap, as without the option. A malformed tool call in reply ends the turn with
+`invalidToolRequest`; with `correct_malformed_tool_calls=True` one correction request, still with tools off, may
+follow, so the closing phase can use two requests. The marker and the closing message never enter
 `CompletedTurn`. Like `provider_retries`, the switch enters the prepared turn's identity only when on.
 
 ## Sent effort evidence
