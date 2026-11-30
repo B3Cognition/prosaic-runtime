@@ -120,6 +120,8 @@ All streamed text/tool events are provisional. Runtime emits no durable
 establish commitment. Critical event-hook failure fails the invocation; ordinary
 observer exceptions keep their existing best-effort semantics. Do not automatically
 retry an interrupted invocation: a provider or tool may already have performed it.
+`TurnResult.failure` says which failures are safe to re-send; see
+[what to retry and who retries it](#what-to-retry-and-who-retries-it).
 
 Install published Runtime 0.9.12 in a fresh environment. Add recorder 0.3.0 only
 when durable API-usage accounting is needed. Run `python -m pip check`, then `python -I
@@ -128,6 +130,61 @@ installed ownership, pure preparation and a two-turn synthetic exchange. These
 versions are available on PyPI; reproducible deployments should verify the exact
 release hashes. Recorder schema/data remain
 unchanged; the adapter now selects the Runtime 0.9.x family.
+
+## What to retry and who retries it
+
+A failed turn carries `TurnResult.failure`, a frozen `TurnFailure` (`None` on success). It is additive and
+lives on `TurnResult` only: `TurnEvidence`, its closed `failureCode` set and stored conversation records are
+unchanged.
+
+| Field | Meaning |
+|---|---|
+| `code` | The closed failure code, equal to `failureCode` and `Result.metadata['failure_reason']`. |
+| `cause` | A closed refinement of `code` (table below). |
+| `provider_status` | The provider's HTTP status for an HTTP error, else `None`. |
+| `retry_after_s` | The provider's `Retry-After` in seconds, from delta-seconds or an HTTP date, clamped to 0 to 86,400; `None` when absent or unparseable. It is not cut to the turn deadline, so a host can tell the user when to try again. |
+| `transient` | The same turn may succeed if tried again later. |
+| `retryable` | The provider certainly did not process the request, so re-sending it is safe. |
+| `before_output` | The failure came before the failing step delivered output: no streamed text from the failing provider request reached an observer, and no tool call from it was accepted. It describes that request, not the whole turn: tools from earlier rounds may already have run (see `TurnEvidence.toolAttempts`). |
+
+`retryable` is deliberately narrow. A request can be interrupted after the provider completed it, so Runtime
+calls a failure retryable only when the provider said it did not process the request, or no request byte left
+the host:
+
+| `code` | `cause` | When | `transient` | `retryable` |
+|---|---|---|---|---|
+| `providerFailure` | `httpStatus` | HTTP 429, 503, 529 | yes | yes |
+| `providerFailure` | `httpStatus` | HTTP 408, 425, 500, 502, 504 and other 5xx | yes | no |
+| `providerFailure` | `httpStatus` | Other 4xx (400, 401, 403, 404, 413, 422, ...) | no | no |
+| `providerFailure` | `connectionRefused` | Connection refused or host name not resolved, before any request byte was sent | yes | yes |
+| `providerFailure` | `connection` | A reset or dropped connection after sending, other transport errors | yes | no |
+| `providerFailure` | `other` | An unhonoured tool choice, an unsupported stop reason, an unreadable credential file and similar | no | no |
+| `invalidToolRequest` | `malformedReply` | The provider's reply or stream could not be parsed | yes | no |
+| `invalidToolRequest` | `toolRequest` | The model's tool batch failed admission | no | no |
+| `incompleteGeneration` | `connection` | A stream ended before its terminal event | yes | no |
+| `incompleteGeneration` | `incompleteGeneration` | The output budget ran out (`length`, `max_tokens`); the same budget would truncate again | no | no |
+| `timeout` | `timeout` | The turn deadline or a provider read timeout | yes | no |
+| `budgetExceeded` | `toolCallLimit` | `max_tool_calls` | no | no |
+| `budgetExceeded` | `budget` | `max_provider_requests`, token caps, unknown usage under a token cap | no | no |
+| `cancelled` | `cancelled` | The host cancelled | no | no |
+| `ruleViolation`, `citationViolation` | `rule` | A bound rule or citation check failed | no | no |
+| `contextLimit`, `inputLimit`, `outputLimit` | `limit` | A size limit | no | no |
+| `toolEffectUncertain`, `toolJournalFailure`, `toolFailure`, `invalidToolResult`, `evidenceUseDenied` | `tool` | Tool execution or evidence | no | no |
+| Any other code | `other` | | no | no |
+
+A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
+429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
+of `run()` also keeps `retry-after` now, on both protocols.
+
+**The host retries**, if at all. A whole-turn retry repeats tool calls that already ran, so check
+`TurnEvidence.toolAttempts` and your tools' effects first, and do not retry a failure that is not `transient`:
+
+```python
+result = runtime.turn(agent, message=message, history=history, policy=policy)
+failure = result.failure
+if failure is not None and failure.transient and result.evidence.to_dict()['toolAttempts'] == 0:
+    delay = failure.retry_after_s  # Tell the user when to try again, or schedule a later turn.
+```
 
 ## Sent effort evidence
 

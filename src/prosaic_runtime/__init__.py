@@ -40,6 +40,8 @@ from .conversation import (ConversationMessage, CompletedTurn, TurnEvidence,
                            TurnResult, TurnLimits, PreparedTurn, TurnAdmissionError)
 __all__ += ["ConversationMessage", "CompletedTurn", "TurnEvidence", "TurnResult",
             "TurnLimits", "PreparedTurn", "TurnAdmissionError"]
+from .turn_failure import TurnFailure
+__all__ += ["TurnFailure"]
 
 from .adapter import RuntimeAdapter
 __all__ += ["RuntimeAdapter"]

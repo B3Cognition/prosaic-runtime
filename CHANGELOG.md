@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add `TurnResult.failure`, a frozen `TurnFailure` (`None` on success), on every failed conversation turn on the
+  OpenAI-compatible and Anthropic backends. `code` equals the unchanged `failureCode`; `cause` refines it from a
+  new closed set; `provider_status` and `retry_after_s` keep the HTTP status and the `Retry-After` delay
+  (delta-seconds or an HTTP date); `transient` says trying again later may help, and `retryable` says re-sending is
+  safe, which holds only for HTTP 429, 503 and 529 and for a connection refused before any byte was sent;
+  `before_output` says the failing request delivered no output. `TurnEvidence`, the closed failure codes and stored
+  records are unchanged. See [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
+- Keep the `Retry-After` response header in `raw_response_headers` on both protocols, including Anthropic HTTP
+  errors, which kept no headers before.
+
 ## 0.9.31
 
 - Add opt-in `features.constrained_tool_correction` (`json_schema` or `omlx_grammar`) on nonstreaming

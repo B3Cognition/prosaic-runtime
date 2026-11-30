@@ -28,11 +28,13 @@ class ConversationFixture:
                 fixture.raw_requests.append(raw)
                 fixture.requests.append(json.loads(raw))
                 response = fixture.responses.pop(0)
-                status, content_type, body = response(fixture.requests[-1]) if callable(response) else response
+                status, content_type, body, *extra = response(fixture.requests[-1]) if callable(response) else response
                 self.send_response(status)
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(len(body)))
                 self.send_header('X-Private-Request', 'provider-private-secret')
+                for name, value in (extra[0] if extra else {}).items():  # Optional response headers.
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
             def log_message(self, *args):
@@ -75,8 +77,8 @@ class ConversationFixture:
             {'type': 'object', 'additionalProperties': False}, handler, 'v1', authorize=authorize,
             with_context=operation_key is not None, operation_key=operation_key)
 
-    def queue(self, document, status=200):
-        self.responses.append((status, 'application/json', json.dumps(document).encode()))
+    def queue(self, document, status=200, headers=None):
+        self.responses.append((status, 'application/json', json.dumps(document).encode(), *([headers] if headers else [])))
 
     def queue_text(self, text):
         if self.provider == 'anthropic':
@@ -104,8 +106,8 @@ class ConversationFixture:
                 'tool_calls': wire_calls}, 'finish_reason': 'tool_calls'}],
                 'usage': {'prompt_tokens': 2, 'completion_tokens': 3, 'total_tokens': 5}})
 
-    def queue_http_failure(self, status):
-        self.queue({'error': {'message': 'private error with credentials'}}, status)
+    def queue_http_failure(self, status, headers=None):
+        self.queue({'error': {'message': 'private error with credentials'}}, status, headers)
 
     def queue_stream_text(self, text):
         self.streaming = True

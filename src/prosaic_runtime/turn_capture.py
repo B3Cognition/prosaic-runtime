@@ -48,6 +48,17 @@ class TurnCapture:
         self.evidence_overflow = False
         self.input_views = None
         self.input_views_bytes = 0
+        # Text events delivered and tool batches accepted, and that count when the latest provider request
+        # started: TurnFailure.before_output compares them.
+        self.outputs = 0
+        self.request_mark = 0
+
+    def mark_request(self):
+        self.request_mark = self.outputs
+
+    @property
+    def before_output(self):
+        return self.outputs == self.request_mark
 
     def bind_input_views(self, views):
         from .input_views import validate_views
@@ -86,6 +97,8 @@ class TurnCapture:
         kind = event.get('event')
         if kind not in {'started', 'completed', 'text', 'text_delta', 'tool_started', 'tool_completed', 'tool_execution_settled'}:
             return
+        if kind in {'text', 'text_delta'}:
+            self.outputs += 1
         owned = {'event': kind, 'provisional': True}
         if kind in {'text', 'text_delta'}:
             owned['text'] = event.get('text', '')
@@ -124,6 +137,7 @@ class TurnCapture:
 
     def assistant(self, turn):
         self.exchange += 1
+        self.outputs += 1
         self.call_ids = {call['id']: hashlib.sha256(
                             f'{self.scope.invocation_id}:{self.exchange}:{index}'.encode()).hexdigest()
                          for index, call in enumerate(turn.tool_calls)}
@@ -311,4 +325,13 @@ class TurnCapture:
         sanitized = Result(exit_code if code != 'outputLimit' else 1,
             result.stdout if code is None else '', code or '', token_usage=known.get('totalTokens') if complete else None,
             timed_out=result.timed_out, metadata=metadata)
-        return TurnResult(sanitized, completed, evidence)
+        return TurnResult(sanitized, completed, evidence, failure=self.failure(code, result))
+
+    def failure(self, code, result):
+        """The typed failure, from the unfiltered result metadata; None on success."""
+        if code is None:
+            return None
+        from .turn_failure import classify
+        return classify(code, result.metadata, before_output=self.before_output,
+                        refused_before_send=getattr(self.backend, '_refused_before_send', False),
+                        malformed_reply=getattr(self.backend, '_malformed_reply', False))

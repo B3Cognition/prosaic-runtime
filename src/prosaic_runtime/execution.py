@@ -170,6 +170,8 @@ class ExecutionBackend:
                 f"tools={len(payload.get('tools', []))} "
                 f"tool_rounds={tool_rounds}/{max_tool_rounds}"
             )
+            if turn_capture is not None:
+                turn_capture.mark_request()  # Output before this point does not belong to this request.
             turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
             if isinstance(turn_or_result, CliRunResult):
                 transcript.write(

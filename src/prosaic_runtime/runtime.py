@@ -3,6 +3,7 @@ from dataclasses import replace
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import os
+import socket
 import time
 import json
 import subprocess
@@ -92,6 +93,10 @@ class _BoundedMixin:
         self._dispatch_reservation = None
         self._request_token_reservations = {}
         self._captured_usage = None
+        # Facts about the latest provider request for TurnFailure: no request byte left the host (refused
+        # connection, unresolved name), or its reply could not be parsed. Reset at every request.
+        self._refused_before_send = False
+        self._malformed_reply = False
 
     def check_boundary(self):
         check_budgets(self.execution_budgets)
@@ -165,6 +170,7 @@ class _BoundedMixin:
                              max_nodes=self.turn_capture.limits.max_json_nodes)
                 return value
             except (ValueError, TypeError, UnicodeError, RecursionError):
+                self._malformed_reply = True
                 raise InvalidToolRequest() from None
         if (any(b._token_cap is not None for b in self.execution_budgets)
                 or (self.budget is not None and self.budget.policy.max_reported_tokens is not None)):
@@ -232,6 +238,7 @@ class _BoundedMixin:
     @contextmanager
     def open_http(self, request, *, timeout):
         self._prework_capacity_failure = None
+        self._refused_before_send = self._malformed_reply = False
         for name, value in self.request_headers:
             request.add_header(name, value)
         self.check_boundary()
@@ -304,6 +311,9 @@ class _BoundedMixin:
                 self._prework_capacity_failure = 'rate_limit'
             raise
         except urllib.error.URLError as exc:
+            # urllib wraps errors of connecting and sending; a refused connection or an unresolved name
+            # fails before any request byte is sent, so the provider cannot have processed the request.
+            self._refused_before_send = not accepted and isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror))
             if (not accepted and self.capture is None and isinstance(exc.reason, ConnectionRefusedError) and self._provider_attempts == 1
                     and self.budget is not None and self.budget.tool_calls == 0):
                 self._prework_capacity_failure = 'unavailable'

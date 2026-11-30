@@ -658,6 +658,11 @@ the model once to resend a tool call that batch admission refused, within the
 request budget, instead of failing with `invalidToolRequest`. It is off by
 default; see [conversation turns](docs/conversations.md).
 
+A failed conversation turn reports `TurnResult.failure`: the closed failure code, a
+closed `cause`, the HTTP status and `Retry-After`, and whether the failure is
+`transient` and safe to re-send (`retryable`). See
+[what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
+
 ## Limits and events
 
 Default invocation limits: 120 seconds, 8 tool rounds, 256 KiB input. Endpoint defaults: 4,096 output tokens per turn and 8 MiB captured response per turn. Conversation requests are checked against the input limit before tool-loop turns; oversized responses fail. Old tool results can be compacted. Repeated identical tool rounds disable tools for a final answer.
