@@ -70,8 +70,11 @@ def parse_retry_after(value, *, now=None):
     if type(value) is not str:
         return None
     text = value.strip()
-    if re.fullmatch(r'[0-9]{1,10}', text):
-        seconds = float(int(text))
+    if re.fullmatch(r'[0-9]+', text):
+        # delay-seconds has no upper bound (RFC 9110): a longer value is a very long wait, not an absent
+        # one, so it takes the ceiling. The length check keeps int() off arbitrarily long digit strings.
+        digits = text.lstrip('0') or '0'
+        seconds = RETRY_AFTER_CEILING_S if len(digits) > 10 else float(int(digits))
     else:
         try:
             moment = email.utils.parsedate_to_datetime(text)

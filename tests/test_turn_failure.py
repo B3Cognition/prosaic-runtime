@@ -61,7 +61,7 @@ def _http_date(offset_s):
 
 @pytest.mark.parametrize('provider', PROVIDERS)
 @pytest.mark.parametrize('header, expected', [
-    ('30', 30.0), (' 7 ', 7.0), ('0', 0.0), ('soon', None), ('-5', None), ('1.5', None), ('99999999999', None)])
+    ('30', 30.0), (' 7 ', 7.0), ('0', 0.0), ('soon', None), ('-5', None), ('1.5', None), ('99999999999', 86_400.0)])
 def test_retry_after_delta_seconds_is_reported(provider, header, expected):
     with ConversationFixture(provider) as fx:
         fx.queue_http_failure(429, {'Retry-After': header})
@@ -84,6 +84,10 @@ def test_retry_after_parsing_is_bounded():
     assert parse_retry_after(email.utils.formatdate(now + 60, usegmt=True), now=now) == 60.0
     assert parse_retry_after('Thu, 01 Jan 2099 00:00:00 -0000', now=now) == 86_400.0  # Capped at one day.
     assert parse_retry_after('86401', now=now) == 86_400.0
+    # delay-seconds has no upper bound: a longer value is a very long wait, never an absent header.
+    assert parse_retry_after('99999999999', now=now) == 86_400.0
+    assert parse_retry_after('1' + '0' * 5000, now=now) == 86_400.0
+    assert parse_retry_after('000000000000030', now=now) == 30.0
     for value in (None, 30, '', 'Fri, 99 Foo', '1e3', '٣'):
         assert parse_retry_after(value, now=now) is None
 

@@ -98,6 +98,19 @@ def test_retry_after_beyond_the_deadline_ends_the_turn_at_once(provider, header,
 
 
 @pytest.mark.parametrize('provider', PROVIDERS)
+@pytest.mark.parametrize('header', ['99999999999', '1' + '0' * 40])
+def test_a_retry_after_of_more_than_ten_digits_is_not_re_sent_early(provider, header, waits):
+    with ConversationFixture(provider) as fx:
+        fx.queue_http_failure(429, {'Retry-After': header})
+        fx.queue_text('unused')
+        result = turn(fx, retrying(fx, 3))
+        assert len(fx.requests) == 1
+        fx.responses.clear()
+    assert waits == [] and result.provider_retries_used == 0
+    assert result.failure.retry_after_s == 86_400.0
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
 def test_backoff_that_would_overrun_the_deadline_is_not_attempted(provider, waits, monkeypatch):
     monkeypatch.setattr(provider_retry, 'MIN_ATTEMPT_S', 60.0)
     with ConversationFixture(provider) as fx:
