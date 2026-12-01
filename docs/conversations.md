@@ -221,17 +221,20 @@ cap; earlier releases reported `providerFailure`. The calls of the round over th
 a turn would repeat its tools and reach the same cap. `run()` keeps `provider_error_code='tool_round_limit'`.
 
 With `ProsaicRuntime(config, close_at_round_limit=True)` (default `False`) and room for one more request under
-`max_provider_requests`, a turn at the cap instead sends one closing request. On the wire the refused round is
+`max_provider_requests`, a turn at the cap instead sends one closing request. The round over the cap never runs,
+so its arguments are not checked first: a malformed call there leads to the closing request too, and no
+correction request is spent on it. On the wire the refused round is
 replaced by the fixed assistant marker `[host: tool round limit reached; the requested tools did not run]`,
 followed by a fixed user message asking for an answer from the tool results already gathered. Tools stay
 declared, so the history's tool calls remain valid, and `tool_choice` is `"none"` (`{"type": "none"}` on the
 Anthropic protocol); an `omlx_tool_call_envelope` grammar is left off that request. Bound rules, guards and
 citations check the answer as any other, and a rule retry keeps tools off. `TurnResult.closed_at_round_limit`
-is `True` once the closing request was sent, so a host can say the answer may be partial. A tool request in
-reply ends the turn at the cap, as without the option. A malformed tool call in reply ends the turn with
-`invalidToolRequest`; with `correct_malformed_tool_calls=True` one correction request, still with tools off, may
-follow, so the closing phase can use two requests. The marker and the closing message never enter
-`CompletedTurn`. Like `provider_retries`, the switch enters the prepared turn's identity only when on.
+is `True` once the closing request reached provider dispatch, so a host can say the answer may be partial. It
+stays `True` if that request then fails (for example with an HTTP error), and is `False` when the closing request
+was refused before dispatch, for example by the input limit or the deadline. Any tool request in reply, well
+formed or not, ends the turn at the cap (`budgetExceeded`, `toolRoundLimit`) without a correction request. The
+marker and the closing message never enter `CompletedTurn`. Like `provider_retries`, the switch enters the
+prepared turn's identity only when on.
 
 ## Sent effort evidence
 

@@ -363,7 +363,7 @@ class TurnResult:
     # Failed provider requests re-sent under ProsaicRuntime(..., provider_retries=n), and their causes only.
     provider_retries_used: int = 0
     provider_retry_causes: tuple = ()
-    # The closing request at the tool-round cap was sent (ProsaicRuntime(..., close_at_round_limit=True)).
+    # A closing request at the tool-round cap reached dispatch (ProsaicRuntime(..., close_at_round_limit=True)).
     closed_at_round_limit: bool = False
 
 

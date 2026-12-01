@@ -35,9 +35,11 @@
   prepared-turn identity only when not 0; with the default, requests and results are byte-identical.
 - Add opt-in `ProsaicRuntime(..., close_at_round_limit=False)`: at the tool-round cap, with room in
   `max_provider_requests`, a turn sends one request with `tool_choice` `"none"` that asks for an answer from the
-  tool results gathered, instead of failing. Bound rules and guards check that answer as usual;
-  `TurnResult.closed_at_round_limit` reports it. The switch enters the prepared-turn identity only when on; off,
-  requests and results are byte-identical.
+  tool results gathered, instead of failing. The round over the cap never runs, so a malformed call there also
+  gets the closing request, and any tool request in reply ends the turn at the cap. Bound rules and guards check
+  that answer as usual; `TurnResult.closed_at_round_limit` reports that the closing request reached provider
+  dispatch (it stays `False` when the input limit or deadline refuses it first). The switch enters the
+  prepared-turn identity only when on; off, requests and results are byte-identical.
 - Fix native process cleanup on macOS: a run whose agent had just exited could fail with `PermissionError`
   because Darwin briefly denies signals to an exiting process group. Cleanup now waits up to one second for the
   leader to exit and retries; a leader that keeps running, or a denial that lasts longer, is still raised.

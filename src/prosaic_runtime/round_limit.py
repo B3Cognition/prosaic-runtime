@@ -2,7 +2,8 @@
 
 When the model asks for a tool round beyond ``max_tool_rounds`` and the request budget has room, the turn
 sends one more request with tools turned off that asks for an answer from the tool results already gathered.
-The refused round never runs. As for the malformed-call correction, it is replaced on the wire by a fixed
+The refused round never runs, so its arguments are not checked first, and any tool request in reply ends the
+turn at the cap. As for the malformed-call correction, it is replaced on the wire by a fixed
 assistant marker before a fixed user message, so roles keep strict alternation, and neither enters the
 completed turn. Tools stay declared, so the history's tool calls remain valid; ``tool_choice`` is ``"none"``.
 """
@@ -19,14 +20,22 @@ class RoundLimitClosing:
     """At most one closing request per turn; it never adds a provider request beyond the policy."""
 
     def __init__(self):
-        self.sent = False  # Reported as TurnResult.closed_at_round_limit.
+        self.taken = False  # The turn has switched to its closing request.
+        # Reported as TurnResult.closed_at_round_limit: a closing request reached provider dispatch, whatever
+        # its outcome. A closing payload refused before dispatch (input limit, deadline, budget) leaves it False.
+        self.sent = False
 
     def take(self, backend):
         """Return the messages to append, or None when the turn ends at the cap as without the option."""
-        if self.sent or not backend.provider_request_available():
+        if self.taken or not backend.provider_request_available():
             return None
-        self.sent = True
+        self.taken = True
         return [{'role': 'assistant', 'content': PLACEHOLDER}, {'role': 'user', 'content': CLOSING}]
+
+    def dispatched(self):
+        """Called as a provider request is dispatched; every request after ``take`` is a closing request."""
+        if self.taken:
+            self.sent = True
 
 
 def apply(payload, features):

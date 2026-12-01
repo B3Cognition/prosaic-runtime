@@ -281,12 +281,25 @@ class ExecutionBackend:
                             **_transcript_metadata(transcript),
                         },
                     )
-                if initial_messages is not None or getattr(registry, 'terminal_tools', ()) or getattr(self,'parallel_tools',None) is not None:
-                    if turn.finish_reason not in {'tool_calls', 'tool_use'}:
-                        return CliRunResult(1, '', 'incomplete tool batch', token_usage=token_usage,
-                            metadata={'provider': self.name, 'streamed': turn.streamed,
-                                      'failure_reason': 'incomplete_response',
-                                      'token_usage_details': token_usage_details})
+                batch_checked = (initial_messages is not None or getattr(registry, 'terminal_tools', ())
+                                 or getattr(self, 'parallel_tools', None) is not None)
+                if batch_checked and turn.finish_reason not in {'tool_calls', 'tool_use'}:
+                    return CliRunResult(1, '', 'incomplete tool batch', token_usage=token_usage,
+                        metadata={'provider': self.name, 'streamed': turn.streamed,
+                                  'failure_reason': 'incomplete_response',
+                                  'token_usage_details': token_usage_details})
+                # A round past the cap never runs, so the closing answer is decided before its arguments are
+                # checked: a malformed call that could not run anyway does not end the turn as invalid.
+                closer = getattr(self, 'round_limit_closing', None)
+                closing_messages = (closer.take(self) if closer is not None and not tools_disabled
+                                    and tool_rounds + 1 > max_tool_rounds else None)
+                if closing_messages is not None:
+                    tool_rounds += 1
+                    _progress(f'turn {turn_number}: tool round limit reached; one closing request without tools')
+                    messages.extend(closing_messages)  # The refused round stays out of history; nothing in it ran.
+                    closing = True
+                    continue
+                if batch_checked and not closing:  # A tool request on the closing request ends at the cap below.
                     # No model field may opt into or out of this boundary.
                     try:
                         turn.tool_calls = list(registry.validate_batch(turn.tool_calls))
@@ -322,14 +335,6 @@ class ExecutionBackend:
                         },
                     )
                 tool_rounds += 1
-                closer = getattr(self, 'round_limit_closing', None)
-                closing_messages = (closer.take(self) if closer is not None and tool_rounds > max_tool_rounds
-                                    else None)
-                if closing_messages is not None:
-                    _progress(f'turn {turn_number}: tool round limit reached; one closing request without tools')
-                    messages.extend(closing_messages)  # The refused round stays out of history; nothing in it ran.
-                    closing = True
-                    continue
                 if tool_rounds > max_tool_rounds:
                     last_tool_call = turn.tool_calls[-1]
                     last_tool_name = _tool_call_name(last_tool_call)

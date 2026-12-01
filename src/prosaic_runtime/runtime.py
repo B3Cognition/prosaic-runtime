@@ -244,6 +244,9 @@ class _BoundedMixin:
         if self.budget is not None:
             self.budget.before_provider()
         self._provider_attempts += 1
+        closer = getattr(self, 'round_limit_closing', None)
+        if closer is not None:
+            closer.dispatched()  # Reported only for a closing request that reached dispatch.
         return timeout
 
     @contextmanager
