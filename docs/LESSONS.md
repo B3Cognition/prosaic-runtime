@@ -30,3 +30,22 @@
 - Prevention: a derived source (a length, a size, a computed figure) must be tied to the claim it supports. A list
   length now supports a number only when the word right after the number names the list's key (or any word for a
   tool result that is itself a list). Test new evidence sources with a decoy of the same value in an unrelated place.
+
+## Three hidden figures with numbers=all (PR #56 maintainer review)
+
+- What: with `value_in_tool_output(numbers="all")`, three invented figures passed.
+  - A tool result `"0.81%"` supported `81%`, and `"81%"` supported `81 orders`.
+  - With only `{"price": 1.20}`, the draft `1.20 EUR` with `9 items` on the next line passed.
+  - A fenced code block closed by a longer fence (three backticks to open, four to close) hid every figure after it.
+    So did a line starting with three backticks whose info string held a backtick (```` ```x``` ````).
+- Root cause:
+  - Percentage strings went into the same pool as plain numbers, so the unit was lost.
+  - The mask covered every marker candidate the scanners found, including the `EUR` + `9` candidate the marked
+    path had already dropped, so `9` was checked by neither path.
+  - The fence pattern closed only on a fence of exactly the opener's length. Otherwise it ran to the end.
+- Prevention:
+  - Keep a source's unit with its value: a percentage string supports only a percentage.
+  - When one path skips spans because another path checks them, skip exactly the spans that the other path
+    actually checked. Don't skip everything its scanners matched.
+  - Exemptions that follow a syntax (Markdown fences) follow its spec, with a regression test for each closing
+    rule. Test every exemption with an unsupported figure after it.

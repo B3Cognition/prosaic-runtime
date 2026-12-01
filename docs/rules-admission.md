@@ -466,9 +466,11 @@ default; each is inert until a host registers it and prose binds it.
     figures; the unscaled number also supports it. A bare number is supported
     when this turn's tool results hold:
     - the same number, as a JSON number or a text field that is wholly that
-      number (`"1,250"`, `"-4"`, `"81%"`); a number written with decimals also
+      number (`"1,250"`, `"-4"`); a number written with decimals also
       matches a source that rounds to it (`4.7` from 4.66), but a whole number
-      must be exact, so 4.66 never supports a count of 5;
+      must be exact, so 4.66 never supports a count of 5. A text field that is
+      wholly a percentage (`"81%"`) is not a number: it never supports a count
+      (`"81%"` does not support `81 orders`);
     - for a whole number, the length of a list that the word directly after
       the number names. That word follows the number with at most one space,
       tab, no-break space or hyphen (`2 shelves`, `2-shelves`; not
@@ -483,10 +485,14 @@ default; each is inert until a host registers it and prose binds it.
       `{"orders": [{"tags": ["a", "b", "c"]}, {"tags": []}]}`, `2 orders` and
       `3 tags` pass, but `3 orders` and `0 errors` are refused. A list length
       never supports a percentage;
-    - for `p%`, a fraction in [-1, 1] that rounds to `p` at the written
-      precision, half up or half even (0.81 supports `81%`, 0.8134 supports
-      `81.3%`, 0.79 does not support `81%`), or the same number already a
-      percentage (81 or `"81%"` supports `81%`).
+    - for `p%`, a number (a JSON number or a text field wholly that number)
+      in [-1, 1] that, read as a fraction, rounds to `p` at the written
+      precision, half up or half even (0.81 or `"0.81"` supports `81%`, 0.8134
+      supports `81.3%`, 0.79 does not support `81%`); a number that is already
+      `p` (81 supports `81%`, since JSON has no percent type); or a text field
+      that is wholly the same percentage (`"81%"` or `"81.3%"` supports `81%`).
+      A percentage text keeps its unit: `"0.81%"` supports `0.81%` only, never
+      `81%`.
 
     Signs follow the `sign` setting; a hyphen between numbers (`5-7`) is a
     range, and a Markdown bullet (`- 5`) is not a minus. Sources skip the same
@@ -494,7 +500,10 @@ default; each is inert until a host registers it and prose binds it.
     longer prose is not a source (`"about 650 homes"` does not support `650`),
     and neither are booleans.
 
-    Not figures, never checked: fenced and inline code; citations (`[cite:x]`,
+    Not figures, never checked: fenced and inline code (a fence closes at a
+    line of the same character, at least as long as the opener, as in
+    CommonMark, so a longer closer still ends it; an unclosed fence runs to
+    the end of the answer; ```` ```x``` ```` is inline code, not a fence); citations (`[cite:x]`,
     `[3]`, `[4, 5]`, `[^1]`); URLs, Markdown link targets and e-mail
     addresses; dates (`2026-03-01`, `01/03/2026`, `1.3.2026`, `1 March 2026`,
     `March 31, 2026`), clock times (`10:30`, `17:30:15`, `9am`, `5 pm`) and
@@ -513,7 +522,10 @@ default; each is inert until a host registers it and prose binds it.
     emphasis marks `*` and `_` (`Python 3`, `**Python** 3`); any other
     character breaks the link, so `Python: 3`, `Python (3)` and a number on
     the next line are still checked. Marked
-    figures and x-multiples are checked once, by the marked path. Digits this
+    figures and x-multiples are checked once, by the marked path; a marker
+    candidate the marked path drops (in `1.20 EUR` followed by `9 items` on
+    the next line, `EUR` belongs to `1.20`) leaves its number bare, so `9` is
+    checked. Digits this
     grammar cannot read (`1,23,456`) are refused rather than skipped. Refused
     values are the written figure only (sign, digits, separators and percent),
     so they remain safe to echo in retry feedback, in draft order and capped

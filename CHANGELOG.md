@@ -6,7 +6,8 @@
   `all`). With `numbers=all`, bare counts and percentages in the answer must also be supported by this turn's tool
   results: the same number; for a whole number, the length of a list named by the word right after it (`2 orders`
   from an `orders` or `open_orders` list, or any word for a tool result that is itself a list); or for `p%` a
-  fraction that rounds to `p` at the written precision. Code, citations, links, dates, times, versions, years 1900-2099, list markers, identifiers, numbers from
+  fraction that rounds to `p` at the written precision, or the same percentage. A percentage text (`"81%"`) keeps its
+  unit: it supports only that percentage, never a count or a fraction. Code, citations, links, dates, times, versions, years 1900-2099, list markers, identifiers, numbers from
   the user's message and numbers after the optional `exempt_after` words are exempt. Existing bindings keep their
   guard version, verdicts and byte-identical rules fingerprints. See [rules admission](docs/rules-admission.md).
 

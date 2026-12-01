@@ -53,7 +53,8 @@ are tried, as above), an optional touching sign and an optional ``%``,
 ``thousand``/``million``/``billion``/``trillion`` scales it (the unscaled number
 also supports it). It is supported by this turn's tool
 results when they hold the same number (a JSON number, or a text field that is
-wholly that number) or, for a whole number, the length of a list named by the
+wholly that number; a text field wholly a percentage, ``"81%"``, is not a
+number) or, for a whole number, the length of a list named by the
 word directly after the number (at most one space, tab, no-break space or
 hyphen between). The word names a list when, in lower case and allowing a
 plural ending ``s``/``es``/``ies`` on either side, it equals the list's key
@@ -61,10 +62,13 @@ or the key's last word (``2 orders`` from ``orders`` or ``open_orders``); a
 tool result that is itself a list supports its length before any word, and a
 list directly inside a list gives no length. A number
 written with decimals also matches a source that rounds to it; a whole number
-must be exact. ``p%`` is supported by a fraction in [-1, 1] that rounds to p at
-the written precision (0.81 supports 81%, 0.8134 supports 81.3%) or by the same
-number already a percentage. Signs follow the ``sign`` setting. Not figures:
-code (fenced blocks and inline spans), citations (``[cite:x]``, ``[3]``,
+must be exact. ``p%`` is supported by a number in [-1, 1] that, as a fraction,
+rounds to p at the written precision (0.81 supports 81%, 0.8134 supports 81.3%),
+by a number that is already p (81), or by a text field that is wholly the same
+percentage (``"81%"``); a percentage text keeps its unit (``"0.81%"`` never
+supports 81%). Signs follow the ``sign`` setting. Not figures:
+code (fenced blocks, closed by a line of the opener's character at least as
+long, and inline spans), citations (``[cite:x]``, ``[3]``,
 ``[^1]``), URLs, link targets and e-mail addresses; dates (ISO, numeric with
 ``/``, ``.`` or ``-``, and with month names), clock times, ``am``/``pm``
 times and ratios such as ``3:2``; dotted versions (``3.2.1``, ``v3.2``);
@@ -76,7 +80,8 @@ a word or phrase in the ``exempt_after`` setting (``Python 3``), separated
 from it only by spaces, tabs, no-break spaces and ``*``/``_`` emphasis marks
 (``Python: 3`` and ``Python (3)`` are still checked). Marked
 figures and x-multiples are checked once, by the marked path. Digits this
-grammar cannot read (``1,23,456``) are refused.
+grammar cannot read (``1,23,456``) are refused. A marker candidate the marked
+path drops (``1.20 EUR`` then ``9`` on the next line) leaves that number bare.
 """
 
 import bisect
@@ -253,8 +258,8 @@ def _readable(text, match):
     return _RANGE_BEFORE.search(text, max(0, start - _RANGE_REACH), start) is None
 
 
-def _marked(text, patterns):
-    """(start, written, currency, figure or None) for every marked figure in text.
+def _marked_items(text, patterns):
+    """The marked figures in text, each a dict with start, end and figure (None when unreadable).
 
     The answer and the sources share this scan, so a figure either side cannot
     read is None on both: refused in the answer, no evidence in a source, and
@@ -291,7 +296,12 @@ def _marked(text, patterns):
             figure = readings, scale * Decimal('0.01'), negative
         selected.append(dict(start=match.start(), end=match.end(), number=number,
                              currency=currency, unit=(currency, minor), figure=figure))
-    for item in selected:
+    return selected
+
+
+def _marked(text, patterns):
+    """(start, written, currency, figure or None) for every marked figure in text (see ``_marked_items``)."""
+    for item in _marked_items(text, patterns):
         yield item['start'], text[item['start']:item['end']].strip()[:_MAX_WRITTEN], item['currency'], item['figure']
 
 
@@ -387,7 +397,10 @@ _CLOCK = r'\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?'
 _MERIDIEM = r'(?:[  ]?(?:[AaPp]\.[Mm]\.|[AaPp][Mm](?![A-Za-z])))'
 # Spans whose digits are never bare figures: code, citations, links, dates, times, versions and list markers.
 _EXEMPT_SPANS = tuple(re.compile(pattern) for pattern in (
-    r'(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*$.*?(?:^[ \t]{0,3}\1[ \t]*$|\Z)',  # Fenced code, to its close or the end.
+    # Fenced code, to its close or the end. The closer is the opener's character, at least as long (CommonMark), and
+    # a backtick opener's info string holds no backtick (```x``` is inline code, not a fence).
+    r'(?ms)^[ \t]{0,3}(?:(?P<tick>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)$.*?'
+    r'(?:^[ \t]{0,3}(?(tick)(?P=tick)`*|(?P=tilde)~*)[ \t]*$|\Z)',
     r'(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)',  # Inline code on one line.
     r'\[cite:[A-Za-z0-9_-]{1,128}\]|\[\^[^\]\s]{1,64}\]|\[\d{1,4}(?:[ \t]*[,–-][ \t]*\d{1,4}){0,16}\]',
     r'(?i)\b(?:[a-z][a-z0-9+.-]{0,31}://|www\.)[^\s<>]+',  # URLs.
@@ -408,11 +421,15 @@ _EXEMPT_SPANS = tuple(re.compile(pattern) for pattern in (
 
 
 def _mask(text, patterns):
-    """Bytearray over text: 1 where a digit is inside an exempt span or a marked figure."""
+    """Bytearray over text: 1 where a digit is inside an exempt span or a marked figure the marked path checked.
+
+    Only the marked figures ``_marked_items`` keeps are masked: a candidate it drops (``EUR`` ending one line and
+    ``9`` starting the next, after ``1.20 EUR`` claimed the marker) was never checked, so its digits stay bare.
+    """
     mask = bytearray(len(text))
     spans = [match.span() for pattern in _EXEMPT_SPANS for match in pattern.finditer(text)]
-    prefixed, suffixed = patterns[0], patterns[1]
-    spans.extend(match.span() for scanner in (prefixed, suffixed, _MULTIPLE) for match in scanner.finditer(text))
+    spans.extend((item['start'], item['end']) for item in _marked_items(text, patterns))
+    spans.extend(match.span() for match in _MULTIPLE.finditer(text))
     for start, end in spans:
         mask[start:end] = b'\x01' * (end - start)
     return mask
@@ -495,12 +512,14 @@ def _list_names(key):
 
 
 def _bare_sources(results):
-    """(numbers, list lengths) from this turn's tool results.
+    """(numbers, percentages, list lengths) from this turn's tool results.
 
-    Lengths map a Decimal length to the names of the lists that have it; ``None`` names a tool result that is itself
-    a list. A list nested directly in another list has no name and gives no length.
+    Numbers are JSON numbers and strings that are wholly a plain number. Percentages are strings that are wholly a
+    percentage (``"81%"``): they keep their unit, so they support only the same percentage, never a count or a
+    fraction read as one. Lengths map a Decimal length to the names of the lists that have it; ``None`` names a tool
+    result that is itself a list. A list nested directly in another list has no name and gives no length.
     """
-    numbers, lengths = [], {}
+    numbers, percentages, lengths = [], [], {}
     stack = [(result, None, True) for result in results]
     while stack:
         node, key, top = stack.pop()
@@ -521,8 +540,9 @@ def _bare_sources(results):
             whole = _BARE_WHOLE.fullmatch(node)
             if whole:
                 negative = (whole['sign'] or '+') != '+'
-                numbers.extend(-value if negative else value for value, _ in _readings(whole['num']) or ())
-    return numbers, lengths
+                pool = percentages if whole['pct'] else numbers
+                pool.extend(-value if negative else value for value, _ in _readings(whole['num']) or ())
+    return numbers, percentages, lengths
 
 
 def _message_values(message):
@@ -550,14 +570,15 @@ def _length_supported(target, lengths, following):
     return any(key is None or not forms.isdisjoint(_list_names(key)) for key in lengths.get(target, ()))
 
 
-def _bare_supported(readings, negative, percent, ordered, exact, lengths, following):
+def _bare_supported(readings, negative, percent, ordered, exact, percentages, lengths, following):
     for value, decimals in readings:
         target = -value if negative else value
         if percent:
-            # A fraction in [-1, 1] read as a percentage, or the same number already a percentage.
+            # A number: a fraction in [-1, 1] read as a percentage, or the same number already a percentage (JSON has
+            # no percent type). A percentage string: only the same percentage, never its value read as a fraction.
             if _near(ordered, target, decimals, Decimal('0.01'), fraction=True):
                 return True
-            if _near(ordered, target, decimals, Decimal(1)):
+            if _near(ordered, target, decimals, Decimal(1)) or _near(percentages, target, decimals, Decimal(1)):
                 return True
         elif decimals == 0:
             if target in exact or _length_supported(target, lengths, following):
@@ -574,10 +595,10 @@ def _bare_refused(context, patterns, magnitude):
     words = tuple(settings.get('exempt_after') or ())
     mask = _mask(draft, patterns)
     user_values = _message_values(context.user_message)
-    numbers, lengths = _bare_sources(context.tool_results)
+    numbers, percentages, lengths = _bare_sources(context.tool_results)
     if magnitude:
-        numbers = [abs(number) for number in numbers]
-    ordered, exact = sorted(numbers), frozenset(numbers)
+        numbers, percentages = [abs(number) for number in numbers], [abs(number) for number in percentages]
+    ordered, exact, percentages = sorted(numbers), frozenset(numbers), sorted(percentages)
     refused = []
     for start, end, negative, readings, percent, num_start, num_end, written in _bare_tokens(draft):
         if mask[num_start] or _identifier(draft, num_start, num_end, percent):
@@ -603,7 +624,7 @@ def _bare_refused(context, patterns, magnitude):
                 continue
         following = None if percent else _NEXT_WORD.match(draft, end)
         following = following and following['word'].lower()
-        if not _bare_supported(readings, negative, percent, ordered, exact, lengths, following):
+        if not _bare_supported(readings, negative, percent, ordered, exact, percentages, lengths, following):
             refused.append((start, written))
     return refused
 

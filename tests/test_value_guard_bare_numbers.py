@@ -216,6 +216,27 @@ def test_list_lengths_never_support_percentages():
     assert not run('Up 2%.', ({'items': ['a', 'b']},)).ok
 
 
+def test_a_percentage_text_keeps_its_unit():
+    # Review: "0.81%" supported 81%, and "81%" supported a count of 81.
+    assert refused('Share is 81% today.', ({'share': '0.81%'},)) == ('81%',)
+    assert refused('We had 81 orders.', ({'share': '81%'},)) == ('81',)
+    assert refused('A ratio of 0.81 today.', ({'share': '81%'},)) == ('0.81',)
+    assert refused('Up 81% and 81 orders.', ({'share': '81%'},)) == ('81',)
+
+
+@pytest.mark.parametrize('draft,source', [
+    ('81%', '81%'), ('81 percent', '81%'), ('81.0%', '81%'), ('81%', '81.3%'), ('81%', '81 %'), ('0.81%', '0.81%'),
+    ('-4%', '-4%'), ('81%', '0.81'), ('81%', 0.81), ('81%', 81),
+])
+def test_percentages_from_percentage_texts_and_numbers(draft, source):
+    assert run(f'Share is {draft} today.', ({'share': source},)).ok
+
+
+def test_a_percentage_text_follows_the_sign_setting():
+    assert refused('Change 4% today.', ({'change': '-4%'},)) == ('4%',)
+    assert run('Change 4% today.', ({'change': '-4%'},), sign='magnitude').ok
+
+
 # Exemptions ------------------------------------------------------------------
 
 
@@ -322,6 +343,30 @@ def test_a_leading_dot_decimal_is_one_figure(draft, source, ok):
     assert run(draft, ({'n': source},)).ok is ok
 
 
+@pytest.mark.parametrize('draft,values', [
+    ('Code:\n```\nx = 1\n````\nWe have 9 items.', ('9',)),  # Review: a longer closer still closes.
+    ('Code:\n~~~\nx = 1\n~~~~~\nWe have 9 items.', ('9',)),
+    ('Code:\n```\nx = 1\n   ````  \nWe have 9 items.', ('9',)),
+    ('Code:\n````\nx = 9\n```\nWe have 9 items.', ()),  # A shorter closer does not: still code.
+    ('Code:\n```\nx = 9\n~~~\nWe have 9 items.', ()),  # Nor does the other character.
+    ('Code:\n```\nx = 9\n``` no\nWe have 9 items.', ()),  # Nor a closer with text after it.
+    ('Code:\n```\nx = 9\nWe have 9 items.', ()),  # An unclosed fence runs to the end.
+    ('```x```\nWe have 9 items.', ('9',)),  # Backticks in the info string: inline code, not a fence.
+    ('~~~ `a`\nx = 9\n~~~\nok', ()),  # A tilde fence's info string may hold backticks.
+])
+def test_a_fence_closes_on_the_same_character_at_least_as_long(draft, values):
+    assert refused(draft, ({'n': 1},)) == values
+
+
+def test_many_fence_lines_stay_linear():
+    import time
+
+    for text in ('```\n' * 16_000, '```\n9\n````\n' * 5_000, '~~~~\n~~~\n' * 8_000, '```x```\n' * 8_000):
+        started = time.perf_counter()
+        value_in_tool_output().check('final', context(draft=text, settings={'numbers': 'all'}))
+        assert time.perf_counter() - started < 5
+
+
 def test_many_link_openers_do_not_rescan_the_draft():
     import time
 
@@ -335,6 +380,16 @@ def test_marked_figures_and_multiples_are_checked_once_by_the_marked_path():
     results = ({'amount': 900, 'ratio': 4.66},)
     assert run('Worth EUR 900 at 4.7x.', results).ok
     assert refused('Worth EUR 901 at 4.8x and 3 shelves.', results) == ('EUR 901', '4.8x', '3')
+
+
+def test_a_marker_candidate_the_marked_path_drops_leaves_its_number_bare():
+    # Review: EUR belongs to 1.20, so "EUR" + "9" across the line break is never checked as a marked figure. Its
+    # digits must not be masked either, or the count hides.
+    assert refused('1.20 EUR\n9 items', ({'price': 1.20},)) == ('9',)
+    assert run('1.20 EUR\n9 items', ({'price': 1.20, 'items': 9},)).ok
+    assert run('1.20 EUR\n30 days', ({'price': 1.20, 'days': 30},)).ok
+    assert refused('EUR 1.20 and 9 items', ({'price': 1.20},)) == ('9',)
+    assert run('EUR 1.20 USD 0.40', ({'a': 1.2, 'b': 0.4},)).ok
 
 
 # Refusal reporting -----------------------------------------------------------
