@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `value_in_tool_output`: add the opt-in setting `numbers` (`marked`, the default and unchanged behaviour, or
+  `all`). With `numbers=all`, bare counts and percentages in the answer must also be supported by this turn's tool
+  results: the same number; for a whole number, the length of a list named by the word right after it (`2 orders`
+  from an `orders` or `open_orders` list, or any word for a tool result that is itself a list); or for `p%` a
+  fraction that rounds to `p` at the written precision, or the same percentage. A percentage text (`"81%"`) keeps its
+  unit: it supports only that percentage, never a count or a fraction. Code, citations, links, dates, times, versions, years 1900-2099, list markers, identifiers, numbers from
+  the user's message and numbers after the optional `exempt_after` words are exempt. Existing bindings keep their
+  guard version, verdicts and byte-identical rules fingerprints. See [rules admission](docs/rules-admission.md).
+
+## 0.9.32
+
 ### Behaviour change
 
 - **On by default, with or without the new options:** a conversation turn (`turn()`) that reaches
@@ -43,15 +54,9 @@
 - Fix native process cleanup on macOS: a run whose agent had just exited could fail with `PermissionError`
   because Darwin briefly denies signals to an exiting process group. Cleanup now waits up to one second for the
   leader to exit and retries; a leader that keeps running, or a denial that lasts longer, is still raised.
-
-- `value_in_tool_output`: add the opt-in setting `numbers` (`marked`, the default and unchanged behaviour, or
-  `all`). With `numbers=all`, bare counts and percentages in the answer must also be supported by this turn's tool
-  results: the same number; for a whole number, the length of a list named by the word right after it (`2 orders`
-  from an `orders` or `open_orders` list, or any word for a tool result that is itself a list); or for `p%` a
-  fraction that rounds to `p` at the written precision, or the same percentage. A percentage text (`"81%"`) keeps its
-  unit: it supports only that percentage, never a count or a fraction. Code, citations, links, dates, times, versions, years 1900-2099, list markers, identifiers, numbers from
-  the user's message and numbers after the optional `exempt_after` words are exempt. Existing bindings keep their
-  guard version, verdicts and byte-identical rules fingerprints. See [rules admission](docs/rules-admission.md).
+- Include version-matched documentation and runnable examples in the wheel,
+  and the complete test sources and fixtures in the source distribution.
+- See the [0.9.32 release notes](docs/release-0.9.32.md).
 
 ## 0.9.31
 

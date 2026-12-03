@@ -194,12 +194,30 @@ def audit_pair(source, wheel, sdist, expected):
             raise ReleaseError('sdist missing license evidence')
         if contents.get(f'{info}/licenses/{name}') != source_files[name]:
             raise ReleaseError('wheel missing license evidence')
+    data_prefix = info.removesuffix('.dist-info') + '.data/'
+    data_files = tomllib.loads((source / 'pyproject.toml').read_text()).get(
+        'tool', {}).get('setuptools', {}).get('data-files', {})
+    reference_files = {}
+    for destination, patterns in data_files.items():
+        for pattern in patterns:
+            for path in source.glob(pattern):
+                if path.is_file():
+                    relative = path.relative_to(source).as_posix()
+                    content = source_files[relative]
+                    if files.get(relative) != content:
+                        raise ReleaseError('sdist missing reference file')
+                    reference_files[f'{data_prefix}data/{destination}/{path.name}'] = content
+    if {name: content for name, content in contents.items()
+            if name.startswith(data_prefix)} != reference_files:
+        raise ReleaseError('wheel reference files differ from committed source')
     payload = {}
     for name, content in contents.items():
         if name.startswith(info + '/'):
             suffix = name[len(info) + 1:]
             if suffix not in allowed_info and suffix not in {'licenses/' + name for name in licenses}:
                 raise ReleaseError('unexpected wheel metadata payload')
+        elif name in reference_files:
+            continue
         elif source_files.get('src/' + name) != content:
             raise ReleaseError('wheel payload differs from committed source')
         else:
