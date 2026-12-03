@@ -388,8 +388,10 @@ default; each is inert until a host registers it and prose binds it.
   are out of scope.
 - `value_in_tool_output` (`before_answer`, `final`; no repair): stated figures
   must come from this turn's tool results. In the answer it checks
-  currency-marked figures and multiples written with `x`; bare numbers are not
-  checked (a documented false negative). Codes may also follow their number
+  currency-marked figures and multiples written with `x`. With the default
+  setting `numbers=marked`, bare numbers are not checked (a documented false
+  negative of that mode); `numbers=all` also checks bare numbers and
+  percentages (see **Bare numbers** below). Codes may also follow their number
   (`5M EUR`); suffix `euro`/`euros` denotes EUR and `cent`/`cents` denotes
   hundredths without inventing a currency code. These fixed words are
   case-insensitive whole words, so `centipedes` and `European` are not markers.
@@ -446,6 +448,112 @@ default; each is inert until a host registers it and prose binds it.
   - **Matching.** A figure matches a source that rounds to it, half up or half
     even, at its written precision and scale; truncation does not count, so
     `EUR 1M` is not supported by 1.9M.
+  - **Bare numbers (`numbers=all`).** Opt in per binding:
+
+    ```markdown
+    - Quote only figures from this turn's tool results.
+      <!-- enforce: value_in_tool_output(numbers="all", on_violation=retry) -->
+    ```
+
+    The marked checks above are unchanged and still run. A bare number is
+    digits with `.`/`,` separators (`1,250` groups thousands; an ambiguous
+    separator is tried both ways, as above), an optional touching sign and an
+    optional `%`, ` %`, ` percent` or ` per cent`. A space does not group
+    thousands in this mode (`1 250` is two numbers). A leading-dot decimal
+    (`.5`) is one figure. A following `thousand`, `million`, `billion` or
+    `trillion` scales the number (`5 million`, `1.2 billion`), which a source
+    then supports when it rounds to it at the written precision, as for marked
+    figures; the unscaled number also supports it. A bare number is supported
+    when this turn's tool results hold:
+    - the same number, as a JSON number or a text field that is wholly that
+      number (`"1,250"`, `"-4"`); a number written with decimals also
+      matches a source that rounds to it (`4.7` from 4.66), but a whole number
+      must be exact, so 4.66 never supports a count of 5. A text field that is
+      wholly a percentage (`"81%"`) is not a number: it never supports a count
+      (`"81%"` does not support `81 orders`);
+    - for a whole number, the length of a list that the word directly after
+      the number names. That word follows the number with at most one space,
+      tab, no-break space or hyphen (`2 shelves`, `2-shelves`; not
+      `2 open shelves` or `**2** shelves`). It names a list when, compared in
+      lower case, it equals the list's key or the key's last word (`_`, `-`
+      and camelCase split words, so `open_orders` and `openOrders` end in
+      `orders`), allowing for a plural ending on either side (`s`, `es`,
+      `ies` for `y`): `2 orders` from `"orders": [...]` or `"order": [...]`,
+      `3 categories` from `"category": [...]`. A tool result that is itself a
+      list supports its length before any word (`3 results`). A list nested
+      directly in another list has no key and gives no length. So with
+      `{"orders": [{"tags": ["a", "b", "c"]}, {"tags": []}]}`, `2 orders` and
+      `3 tags` pass, but `3 orders` and `0 errors` are refused. A list length
+      never supports a percentage;
+    - for `p%`, a number (a JSON number or a text field wholly that number)
+      in [-1, 1] that, read as a fraction, rounds to `p` at the written
+      precision, half up or half even (0.81 or `"0.81"` supports `81%`, 0.8134
+      supports `81.3%`, 0.79 does not support `81%`); a number that is already
+      `p` (81 supports `81%`, since JSON has no percent type); or a text field
+      that is wholly the same percentage (`"81%"` or `"81.3%"` supports `81%`).
+      A percentage text keeps its unit: `"0.81%"` supports `0.81%` only, never
+      `81%`.
+
+    Signs follow the `sign` setting; a hyphen between numbers (`5-7`) is a
+    range, and a Markdown bullet (`- 5`) is not a minus. Sources skip the same
+    excluded keys as the marked path (`id`, `year`, `date`, ...). Text inside
+    longer prose is not a source (`"about 650 homes"` does not support `650`),
+    and neither are booleans.
+
+    Not figures, never checked: fenced and inline code (a fence closes at a
+    line of the same character, at least as long as the opener, as in
+    CommonMark, so a longer closer still ends it; an unclosed fence runs to
+    the end of the answer; ```` ```x``` ```` is inline code, not a fence); citations (`[cite:x]`,
+    `[3]`, `[4, 5]`, `[^1]`); URLs, Markdown link targets and e-mail
+    addresses; dates (`2026-03-01`, `01/03/2026`, `1.3.2026`, `1 March 2026`,
+    `March 31, 2026`), clock times (`10:30`, `17:30:15`, `9am`, `5 pm`) and
+    ratios or scores (`3:2`); dotted versions (`3.2.1`, `v3.2`); standalone
+    four-digit years from 1900 to 2099 (`2,026` and `2026%` are still checked);
+    Markdown ordered-list markers (`1.`, `2)`, also in block quotes and
+    headings); digits that touch letters or are joined to them by `-` or `_`
+    (`A1`, `ABC-000123`, `x_5`, `5th`, `3D`, `10kg`), or follow `#`, `@`, a
+    path `/` or a `.`/`:` after a word (`#4471`, `src/9`, `ISO:2015`); numbers
+    that appear in the user's message this turn (`top 3` when the user asked
+    for the top 3); and a number directly after a word or phrase listed in the
+    optional `exempt_after` setting (`exempt_after=[Python, step]` exempts
+    `Python 3.12` and `Step 4`; case-insensitive whole words, at most 200
+    entries of up to 64 characters, and only with `numbers=all`). Directly
+    after means separated only by spaces, tabs, no-break spaces and Markdown
+    emphasis marks `*` and `_` (`Python 3`, `**Python** 3`); any other
+    character breaks the link, so `Python: 3`, `Python (3)` and a number on
+    the next line are still checked. Marked
+    figures and x-multiples are checked once, by the marked path; a marker
+    candidate the marked path drops (in `1.20 EUR` followed by `9 items` on
+    the next line, `EUR` belongs to `1.20`) leaves its number bare, so `9` is
+    checked. Digits this
+    grammar cannot read (`1,23,456`) are refused rather than skipped. Refused
+    values are the written figure only (sign, digits, separators and percent),
+    so they remain safe to echo in retry feedback, in draft order and capped
+    as before.
+
+    Known refusals with `numbers=all`. These honest figures are refused; state
+    them in a form the tool results hold, or keep the binding on `marked`:
+    - sums and other derived totals: `7 in total` from `[{"n": 3}, {"n": 4}]`;
+    - percentages above 100% from a ratio: `150%` from 1.5 (only fractions in
+      [-1, 1] are read as percentages; 150 supports it);
+    - space, no-break space or apostrophe thousands separators: `1 250`,
+      `1'250` are read as two numbers, `1` and `250`, and a text source
+      `"1 250"` is not a number;
+    - direction words against a signed source under `sign=strict`: `fell by
+      4` against -4 (`sign=magnitude` accepts it);
+    - season spans: `2025/26` refuses `26`;
+    - an en dash used as a minus: `–3` is read as `3`, so -3 does not
+      support it;
+    - fractions written with a slash: `1/2` against 0.5 refuses `1` and `2`.
+
+    A decimal written with trailing zeros is not refused: `10.30` is supported
+    by 10.3 (a number or `"10.30"`) and `10.3` by `"10.30"`.
+
+    Identity: the guard's version is unchanged. A binding without `numbers`
+    keeps a byte-identical rules fingerprint and identical verdicts; a binding
+    with `numbers=all` differs by its settings, which the fingerprint already
+    hashes. `numbers=marked` written explicitly behaves as the default but, as
+    a different settings object, has its own fingerprint.
   - **Upgrade identity.** Runtime 0.9.15 advances this guard's version to
     `value-in-tool-output-v2`. Its rules fingerprint changes; hosts must
     explicitly readmit affected bindings rather than silently resume under a
