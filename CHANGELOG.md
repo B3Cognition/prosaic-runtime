@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.32
 
 ### Behaviour change
 
@@ -43,6 +43,9 @@
 - Fix native process cleanup on macOS: a run whose agent had just exited could fail with `PermissionError`
   because Darwin briefly denies signals to an exiting process group. Cleanup now waits up to one second for the
   leader to exit and retries; a leader that keeps running, or a denial that lasts longer, is still raised.
+- Include version-matched documentation and runnable examples in the wheel,
+  and the complete test sources and fixtures in the source distribution.
+- See the [0.9.32 release notes](docs/release-0.9.32.md).
 
 ## 0.9.31
 

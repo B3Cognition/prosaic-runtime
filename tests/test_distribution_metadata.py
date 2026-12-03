@@ -14,7 +14,7 @@ import pytest
 
 
 @pytest.mark.parametrize("project,name,version,package,dependency,licenses", [
-    (".", "b3-prosaic-runtime", "0.9.31", "prosaic_runtime", "b3-prosaic<0.6,>=0.5.0",
+    (".", "b3-prosaic-runtime", "0.9.32", "prosaic_runtime", "b3-prosaic<0.6,>=0.5.0",
      ("LICENSE", "LICENSE-MIT", "NOTICE.md")),
     ("adapters/postgres", "b3-prosaic-runtime-postgres", "0.3.0", "prosaic_runtime_postgres",
      "b3-prosaic-runtime<0.10,>=0.9", ("LICENSE", "LICENSE-MIT", "NOTICE.md")),
@@ -67,10 +67,19 @@ def test_clean_archives_ship_index_metadata_and_owned_payloads(
             "METADATA", "WHEEL", "RECORD", "top_level.txt", "entry_points.txt")}
         metadata_files.update(metadata_path.replace("METADATA", f"licenses/{path}")
                               for path in licenses)
-        assert set(wheel.namelist()) <= set(expected) | metadata_files
+        reference_files = set()
         if project == ".":
+            reference = metadata_path.removesuffix(".dist-info/METADATA") + ".data/data/share/doc/b3-prosaic-runtime/"
+            reference_files = {p for p in wheel.namelist() if p.startswith(reference)}
+            for path in ("README.md", "CHANGELOG.md", "LICENSE", "docs/conversations.md", f"docs/release-{version}.md",
+                         "examples/run_custom_tool.py", "examples/custom-tools.yml",
+                         "examples/.prosaic/subagents/catalog-reader.md"):
+                assert wheel.read(reference + path) == (project_source / path).read_bytes()
+            for path in reference_files:
+                assert wheel.read(path) == (project_source / path.removeprefix(reference)).read_bytes()
             assert b"prosaic-runtime = prosaic_runtime.cli:main" in wheel.read(
                 metadata_path.replace("METADATA", "entry_points.txt"))
+        assert set(wheel.namelist()) <= set(expected) | metadata_files | reference_files
     with tarfile.open(sdists[0]) as sdist:
         entries = {p.name.split("/", 1)[1] for p in sdist if p.isfile()}
         assert not any(part in {".superpowers", ".tools", ".venv", ".git", "__pycache__"}
@@ -89,5 +98,6 @@ def test_clean_archives_ship_index_metadata_and_owned_payloads(
             assert "docs/tool-effects.md" in entries
             assert "tests/support/tool_journal.py" in entries
             assert "docs/conversations.md" in entries
+            assert "tests/test_conversation_contracts.py" in entries
             assert "scripts/conversation_wheel_smoke.py" in entries
             assert "scripts/rule_admission_wheel_smoke.py" in entries
