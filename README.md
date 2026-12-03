@@ -1,5 +1,8 @@
 # Prosaic Runtime
 
+Runtime **0.9.32** bundles documentation and examples and adds
+[typed conversation turn failures and opt-in recovery controls](docs/release-0.9.32.md).
+
 Runtime **0.9.31** adds [opt-in constrained correction for malformed tool calls](docs/release-0.9.31.md).
 
 Runtime **0.9.29** adds [opt-in TOON tool-result encoding](docs/release-0.9.29.md).
