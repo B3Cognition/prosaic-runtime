@@ -16,20 +16,46 @@ class ProcessOutcome:
     launched: bool = False
 
 
+# How long a denied group signal may wait for its leader to exit and its group to settle before the denial is real.
+_GROUP_SETTLE_S = 1.0
+
+
+def _signal_group(process, sig):
+    try:
+        os.killpg(process.pid, sig)
+        return
+    except ProcessLookupError:
+        return
+    except PermissionError as denied:
+        # Darwin can deny signals to a group whose leader is exiting or whose exited
+        # members are still being torn down. Within a fixed allowance, reap the leader and
+        # retry until the group is gone or signalled; a leader that keeps running, or a
+        # denial that outlasts the allowance, is a real denial and is raised.
+        settle = time.monotonic() + _GROUP_SETTLE_S
+        try:
+            process.wait(timeout=_GROUP_SETTLE_S)
+        except subprocess.TimeoutExpired:
+            raise denied from None
+        while True:
+            try:
+                os.killpg(process.pid, sig)
+                return
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                if time.monotonic() >= settle:
+                    raise denied from None
+                time.sleep(.01)
+
+
 def _stop(process):
     # Clean up the owned process group even if the leader has already exited.
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
+    _signal_group(process, signal.SIGTERM)
     try:
         process.wait(timeout=.2)
     except subprocess.TimeoutExpired:
         pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    _signal_group(process, signal.SIGKILL)
     process.wait()
 
 

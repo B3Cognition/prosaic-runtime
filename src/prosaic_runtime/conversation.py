@@ -358,6 +358,13 @@ class TurnResult:
     rule_retries_used: int = 0  # Retries granted from the runtime's rule_retries, citation repairs included.
     # Closed issue codes of malformed tool calls the model was asked to correct (at most one per turn).
     tool_request_corrections: tuple = ()
+    # Why the turn failed (a TurnFailure: closed code and cause, retry hints); None on success. Not persisted.
+    failure: object = None
+    # Failed provider requests re-sent under ProsaicRuntime(..., provider_retries=n), and their causes only.
+    provider_retries_used: int = 0
+    provider_retry_causes: tuple = ()
+    # A closing request at the tool-round cap reached dispatch (ProsaicRuntime(..., close_at_round_limit=True)).
+    closed_at_round_limit: bool = False
 
 
 @dataclass(frozen=True, init=False)

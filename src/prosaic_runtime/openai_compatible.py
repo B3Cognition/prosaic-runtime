@@ -709,7 +709,7 @@ class OpenAICompatibleBackend(ExecutionBackend):
                 'stop', 'tool_calls', 'length', 'content_filter'}):
             return CliRunResult(1, '', 'incomplete stream', metadata={
                 'provider': self.name, 'streamed': True, 'failure_reason': 'incomplete_response',
-                'token_usage_details': token_usage_details})
+                'stream_terminal_observed': terminal_observed, 'token_usage_details': token_usage_details})
 
         return _OpenAICompletionTurn(
             text="".join(text_parts),
@@ -1709,6 +1709,7 @@ def _raw_response_headers(response: object) -> dict[str, str]:
         "content-type",
         "openai-request-id",
         "request-id",
+        "retry-after",  # A delay the provider asks for; carries no user content.
         "x-request-id",
     }
     headers = getattr(response, "headers", None)

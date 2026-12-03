@@ -15,6 +15,7 @@ from .rule_hooks import RETRY, STOP
 from .tool_registry import InvalidToolRequest
 from .tool_request_correction import constrain_nemotron_lookup
 from . import constrained_correction
+from . import round_limit
 from .openai_compatible_progress import (_progress, _progress_llm_preview, _progress_turn_summary, _single_line_preview, _tool_call_name, _tool_result_status, _elapsed_s)
 
 
@@ -106,6 +107,7 @@ class ExecutionBackend:
         correcting = False  # The next request is the one admitted correction.
         singleton_error = None
         refused = None  # (error, batch size) of the refused batch, for a constrained correction.
+        closing = False  # Tools stay off once the closing request at the round cap was sent.
         while True:
             turn_number = tool_rounds + 1
             turn_label = f'{turn_number} (correction)' if correcting else str(turn_number)
@@ -136,6 +138,8 @@ class ExecutionBackend:
                         json_mode=payload.get('response_format') == {'type': 'json_object'})
                     if constraint is not None and constraint.schema is not None:
                         constrained_correction.apply(payload, constraint, llm.features)
+                if closing:
+                    round_limit.apply(payload, llm.features)
                 return payload, compaction, correction_tool, constraint
             guard = getattr(self, 'context_guard', None)
             payload, compaction, correction_tool, constraint = (
@@ -170,7 +174,17 @@ class ExecutionBackend:
                 f"tools={len(payload.get('tools', []))} "
                 f"tool_rounds={tool_rounds}/{max_tool_rounds}"
             )
+            if turn_capture is not None:
+                turn_capture.mark_request()  # Output before this point does not belong to this request.
             turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
+            retry = getattr(self, 'provider_retry', None)
+            # Opt-in: re-send these same bytes only when the provider normally did not process them.
+            while (retry is not None and isinstance(turn_or_result, CliRunResult)
+                   and retry.take(self, turn_or_result, deadline, before_output=turn_capture.before_output)):
+                _progress(f"turn {turn_label}: provider request re-sent "
+                          f"({retry.causes[-1]}, {retry.used}/{retry.allowance})")
+                turn_capture.mark_request()
+                turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
             if isinstance(turn_or_result, CliRunResult):
                 transcript.write(
                     "provider_error",
@@ -267,12 +281,25 @@ class ExecutionBackend:
                             **_transcript_metadata(transcript),
                         },
                     )
-                if initial_messages is not None or getattr(registry, 'terminal_tools', ()) or getattr(self,'parallel_tools',None) is not None:
-                    if turn.finish_reason not in {'tool_calls', 'tool_use'}:
-                        return CliRunResult(1, '', 'incomplete tool batch', token_usage=token_usage,
-                            metadata={'provider': self.name, 'streamed': turn.streamed,
-                                      'failure_reason': 'incomplete_response',
-                                      'token_usage_details': token_usage_details})
+                batch_checked = (initial_messages is not None or getattr(registry, 'terminal_tools', ())
+                                 or getattr(self, 'parallel_tools', None) is not None)
+                if batch_checked and turn.finish_reason not in {'tool_calls', 'tool_use'}:
+                    return CliRunResult(1, '', 'incomplete tool batch', token_usage=token_usage,
+                        metadata={'provider': self.name, 'streamed': turn.streamed,
+                                  'failure_reason': 'incomplete_response',
+                                  'token_usage_details': token_usage_details})
+                # A round past the cap never runs, so the closing answer is decided before its arguments are
+                # checked: a malformed call that could not run anyway does not end the turn as invalid.
+                closer = getattr(self, 'round_limit_closing', None)
+                closing_messages = (closer.take(self) if closer is not None and not tools_disabled
+                                    and tool_rounds + 1 > max_tool_rounds else None)
+                if closing_messages is not None:
+                    tool_rounds += 1
+                    _progress(f'turn {turn_number}: tool round limit reached; one closing request without tools')
+                    messages.extend(closing_messages)  # The refused round stays out of history; nothing in it ran.
+                    closing = True
+                    continue
+                if batch_checked and not closing:  # A tool request on the closing request ends at the cap below.
                     # No model field may opt into or out of this boundary.
                     try:
                         turn.tool_calls = list(registry.validate_batch(turn.tool_calls))

@@ -658,6 +658,17 @@ the model once to resend a tool call that batch admission refused, within the
 request budget, instead of failing with `invalidToolRequest`. It is off by
 default; see [conversation turns](docs/conversations.md).
 
+A failed conversation turn reports `TurnResult.failure`: the closed failure code, a
+closed `cause`, the HTTP status and `Retry-After`, and whether the failure is
+`transient` and whether the failed provider request may be re-sent (`retryable`;
+this is not about re-running a whole turn, whose tools may already have run). With
+`ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0) a turn re-sends a
+failed provider request itself, only when the provider normally did not process it,
+honouring `Retry-After` and every budget, without running any tool again. With
+`close_at_round_limit=True` a turn at `max_tool_rounds` asks once, with tools off,
+for an answer from what its tools returned. See
+[what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
+
 ## Limits and events
 
 Default invocation limits: 120 seconds, 8 tool rounds, 256 KiB input. Endpoint defaults: 4,096 output tokens per turn and 8 MiB captured response per turn. Conversation requests are checked against the input limit before tool-loop turns; oversized responses fail. Old tool results can be compacted. Repeated identical tool rounds disable tools for a final answer.
