@@ -224,6 +224,22 @@ arguments; consumers must still validate receipts. Stream deltas are provisional
 until the final result succeeds. Version 0.4.0 also adds opt-in acquisition prose
 and the bounded execution fixes described below.
 
+## Documentation and examples for your installed version
+
+Wheels include the README, changelog, guides, and examples under `share/doc/b3-prosaic-runtime/`
+in the installation prefix. Run `python -m pip show --files b3-prosaic-runtime` to locate
+them from the package's installation record. Copy the `examples/` directory to a writable
+location before editing configurations or running examples.
+
+The source distribution for the same version also includes the test sources and their
+fixtures. Use the version reported by `pip show` in place of `VERSION`.
+
+```sh
+python -m pip download --no-deps --no-binary=:all: 'b3-prosaic-runtime==VERSION'
+```
+
+See the [GitHub releases](https://github.com/B3Cognition/prosaic-runtime/releases) for tagged source and release notes.
+
 ## First run: from installation to an answer
 
 Follow these steps in order in one terminal. Commands below target macOS, Linux,
@@ -235,35 +251,27 @@ Local and hosted endpoints both work; hosted calls may incur provider charges.
 
 ### 1. Check prerequisites
 
-Install Git and Python 3.11 or newer (with pip and venv), then check:
+Install Python 3.11 or newer (with pip and venv), then check:
 
 ```sh
-git --version
 python3 --version
 ```
 
-Use a Python executable that reports 3.11+ throughout. Prosaic 0.3.0 and the
-runtime are Python packages; Node.js and npm are not required.
-
 ### 2. Install
 
-Start in a directory where you keep projects. This creates a fresh checkout and
-an isolated Python environment; no sudo or global Python installation is needed:
+Start in a new working directory. Install Runtime in a virtual environment and
+copy the examples from the wheel into that directory.
 
 ```sh
-git clone https://github.com/B3Cognition/prosaic-runtime.git
-cd prosaic-runtime
-git checkout v0.9.22
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install b3-prosaic-runtime
+prefix=$(python -c 'import sysconfig; print(sysconfig.get_path("data"))')
+cp -R "$prefix/share/doc/b3-prosaic-runtime/examples" ./examples
 ```
 
 The package installs compatible `b3-prosaic` 0.5.x into the same environment.
-Use the release tag after publication; older release tags retain historical docs.
 
-For public-index installation, create a fresh virtual environment or
-container image and run `python -m pip install 'b3-prosaic-runtime==0.9.22'`.
 Install the optional recorder with
 `python -m pip install 'b3-prosaic-runtime-postgres==0.3.0'`. Never add renamed
 packages to an environment containing legacy `prosaic`, `prosaic-runtime` or

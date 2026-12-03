@@ -4,7 +4,7 @@ include docs/cli-tools.md
 include docs/security.md
 include docs/adr-cli-sandbox.md
 prune examples/cli-tool/build
-global-exclude *.local.yml *.local.yaml
+global-exclude *.local.yml *.local.yaml __pycache__ *.py[cod] .DS_Store
 
 include docs/structured-tools.md
 include docs/workflow-factory-runtime-implementation.md
@@ -14,7 +14,7 @@ include docs/accounting.md
 include docs/telemetry.md
 include docs/conformance.md
 include CHANGELOG.md
-recursive-include tests/support *.py
+recursive-include tests *.py *.json
 include scripts/wheel_smoke.py
 include scripts/production_wheel_smoke.py
 include docs/production-acceptance.md
@@ -30,20 +30,14 @@ include docs/evidence/live-thinking-2026-11-02.json
 include scripts/native_wheel_smoke.py
 include scripts/rule_admission_wheel_smoke.py
 include docs/release-0.9.15.md
-include tests/test_fee_formats.py
 
 include docs/release-0.9.16.md docs/cerebro-requests.md
-include tests/test_request_headers.py
 include docs/releases.md
 recursive-include docs/release-history *.md
 
 include docs/release-0.9.17.md
-include tests/test_accounting_request_metadata.py
 include docs/context-packs.md docs/release-0.9.19.md
 include scripts/context_pack_wheel_smoke.py
-include tests/test_context_pack_installed.py
 recursive-include adapters/postgres/tests *.py
 include docs/tool-events-citations.md
 include scripts/tool_contract_smoke.py
-include tests/test_tool_contract_installed.py
-recursive-include tests/fixtures/tool_contracts *.json

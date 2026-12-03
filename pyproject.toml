@@ -17,6 +17,11 @@ dependencies = [
   "jsonschema>=4.23",
 ]
 
+[project.urls]
+Repository = "https://github.com/B3Cognition/prosaic-runtime"
+Issues = "https://github.com/B3Cognition/prosaic-runtime/issues"
+Changelog = "https://github.com/B3Cognition/prosaic-runtime/releases"
+
 [project.optional-dependencies]
 mcp = ["mcp>=2.3.0,<3", "anyio>=4.9,<5", "httpx2>=2.10,<3"]
 toon = ["toon-format>=1.2,<2"]
@@ -31,6 +36,45 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 prosaic_runtime = ["smoke_prose/*.md", "smoke_prose/subagents/*.md"]
+
+[tool.setuptools.data-files]
+"share/doc/b3-prosaic-runtime" = ["README.md", "CHANGELOG.md", "LICENSE", "LICENSE-MIT", "NOTICE.md"]
+"share/doc/b3-prosaic-runtime/docs" = ["docs/*.md"]
+"share/doc/b3-prosaic-runtime/docs/release-history" = ["docs/release-history/*.md"]
+"share/doc/b3-prosaic-runtime/docs/evidence" = ["docs/evidence/live-thinking-2026-11-02.json"]
+"share/doc/b3-prosaic-runtime/examples/.prosaic/subagents" = ["examples/.prosaic/subagents/*.md"]
+"share/doc/b3-prosaic-runtime/examples/.prosaic/tools" = ["examples/.prosaic/tools/analyze-spec.yml"]
+"share/doc/b3-prosaic-runtime/examples" = [
+    "examples/LOCAL_REASONING.md",
+    "examples/README.md",
+    "examples/REASONING.md",
+    "examples/anthropic.yml",
+    "examples/catalog.json",
+    "examples/catalog_tools.py",
+    "examples/cli-tools-sandboxed.yml",
+    "examples/cli-tools.yml",
+    "examples/custom-tools.yml",
+    "examples/local-thinking.yml",
+    "examples/native-runtime.yml",
+    "examples/prosaic-runtime.yaml",
+    "examples/reasoning.yml",
+    "examples/run_acquisition.py",
+    "examples/run_cli_tool.py",
+    "examples/run_custom_tool.py",
+    "examples/run_examples.py",
+    "examples/run_sandbox_probe.py",
+    "examples/run_tiers.py",
+    "examples/tokenproxy.yml",
+    "examples/unified-local.yml",
+    "examples/unified.yml",
+    "examples/with-tools.yml",
+]
+"share/doc/b3-prosaic-runtime/examples/cli-tool" = ["examples/cli-tool/prosaic_example_analyzer.py", "examples/cli-tool/pyproject.toml"]
+"share/doc/b3-prosaic-runtime/examples/evidence/launch" = ["examples/evidence/launch/*.md"]
+"share/doc/b3-prosaic-runtime/examples/evidence" = ["examples/evidence/*.md"]
+"share/doc/b3-prosaic-runtime/examples/understanding/.prosaic/subagents" = ["examples/understanding/.prosaic/subagents/*.md"]
+"share/doc/b3-prosaic-runtime/examples/understanding/.prosaic/tools" = ["examples/understanding/.prosaic/tools/understanding.yml"]
+"share/doc/b3-prosaic-runtime/examples/understanding" = ["examples/understanding/runtime.yml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
