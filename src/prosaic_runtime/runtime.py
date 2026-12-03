@@ -3,6 +3,7 @@ from dataclasses import replace
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import os
+import socket
 import time
 import json
 import subprocess
@@ -92,6 +93,10 @@ class _BoundedMixin:
         self._dispatch_reservation = None
         self._request_token_reservations = {}
         self._captured_usage = None
+        # Facts about the latest provider request for TurnFailure: no request byte left the host (refused
+        # connection, unresolved name), or its reply could not be parsed. Reset at every request.
+        self._refused_before_send = False
+        self._malformed_reply = False
 
     def check_boundary(self):
         check_budgets(self.execution_budgets)
@@ -165,6 +170,7 @@ class _BoundedMixin:
                              max_nodes=self.turn_capture.limits.max_json_nodes)
                 return value
             except (ValueError, TypeError, UnicodeError, RecursionError):
+                self._malformed_reply = True
                 raise InvalidToolRequest() from None
         if (any(b._token_cap is not None for b in self.execution_budgets)
                 or (self.budget is not None and self.budget.policy.max_reported_tokens is not None)):
@@ -217,6 +223,17 @@ class _BoundedMixin:
             if self.budget.reported_tokens+max(amounts.values())>self.budget.policy.max_reported_tokens:
                 raise InvocationBudgetExceeded('token_limit')
 
+    def provider_request_available(self):
+        """Whether one more provider request would be admitted now; reserves nothing."""
+        try:
+            if self.budget is not None:
+                self.budget._check_provider()
+            self.check_token_admission()
+            reserve_dispatch(self.execution_budgets, reserve=False, token_reservations=self._request_token_reservations)
+        except (InvocationBudgetExceeded, ToolDeadlineExceeded):
+            return False
+        return time.monotonic() < self.deadline
+
     def before_http_dispatch(self, timeout):
         self.check_boundary()
         timeout = min(timeout, self.deadline - time.monotonic())
@@ -227,11 +244,15 @@ class _BoundedMixin:
         if self.budget is not None:
             self.budget.before_provider()
         self._provider_attempts += 1
+        closer = getattr(self, 'round_limit_closing', None)
+        if closer is not None:
+            closer.dispatched()  # Reported only for a closing request that reached dispatch.
         return timeout
 
     @contextmanager
     def open_http(self, request, *, timeout):
         self._prework_capacity_failure = None
+        self._refused_before_send = self._malformed_reply = False
         for name, value in self.request_headers:
             request.add_header(name, value)
         self.check_boundary()
@@ -304,6 +325,9 @@ class _BoundedMixin:
                 self._prework_capacity_failure = 'rate_limit'
             raise
         except urllib.error.URLError as exc:
+            # urllib wraps errors of connecting and sending; a refused connection or an unresolved name
+            # fails before any request byte is sent, so the provider cannot have processed the request.
+            self._refused_before_send = not accepted and isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror))
             if (not accepted and self.capture is None and isinstance(exc.reason, ConnectionRefusedError) and self._provider_attempts == 1
                     and self.budget is not None and self.budget.tool_calls == 0):
                 self._prework_capacity_failure = 'unavailable'
@@ -425,7 +449,8 @@ class ProsaicRuntime:
     capabilities |= frozenset({'tool_events_v1', 'tool_results_v1', 'citations_v1', 'parallel_tool_calls_v1', 'sub_agents_v1'})
     def __init__(self, config: RuntimeConfig, *, source=".prosaic", executable="prosaic", custom_tools=None,
                  accounting=None, context_defaults=None, lifecycle=None, guards=None, allow_unbound_guards=False,
-                 rule_retries=1, correct_malformed_tool_calls=False):
+                 rule_retries=1, correct_malformed_tool_calls=False, provider_retries=0,
+                 close_at_round_limit=False):
         self.lifecycle = lifecycle if lifecycle is not None else ExecutionLifecycle()
         if not isinstance(self.lifecycle, ExecutionLifecycle):
             raise TypeError("lifecycle must be an ExecutionLifecycle")
@@ -457,6 +482,13 @@ class ProsaicRuntime:
         if type(rule_retries) is not int or not 0 <= rule_retries <= MAX_RULE_RETRIES:
             raise ValueError(f'rule_retries must be an integer from 0 to {MAX_RULE_RETRIES}')
         self._rule_retries = rule_retries
+        from .provider_retry import MAX_PROVIDER_RETRIES
+        if type(provider_retries) is not int or not 0 <= provider_retries <= MAX_PROVIDER_RETRIES:
+            raise ValueError(f'provider_retries must be an integer from 0 to {MAX_PROVIDER_RETRIES}')
+        self._provider_retries = provider_retries
+        if type(close_at_round_limit) is not bool:
+            raise ValueError('close_at_round_limit must be boolean')
+        self._close_at_round_limit = close_at_round_limit
 
     @property
     def tool_descriptors(self):
@@ -584,6 +616,12 @@ class ProsaicRuntime:
             correction = owned.get('_toolRequestCorrection')
             if correction is not None and correction.issues:
                 turn_result = replace(turn_result, tool_request_corrections=correction.issues)
+            retry = owned.get('_providerRetry')
+            if retry is not None and retry.causes:
+                turn_result = replace(turn_result, provider_retries_used=retry.used, provider_retry_causes=retry.causes)
+            closing = owned.get('_roundLimitClosing')
+            if closing is not None and closing.sent:
+                turn_result = replace(turn_result, closed_at_round_limit=True)
             hooks = owned.get('_ruleHooks')
             if hooks is not None:
                 return replace(turn_result, **hooks.report())
@@ -1060,6 +1098,13 @@ class ProsaicRuntime:
                         from .tool_request_correction import ToolRequestCorrection
                         backend.tool_request_correction = _turn_prepared['_toolRequestCorrection'] = (
                             ToolRequestCorrection(_budget))
+                    if _turn_prepared.get('providerRetries'):  # Sealed in the prepared turn when not 0.
+                        from .provider_retry import ProviderRetry
+                        backend.provider_retry = _turn_prepared['_providerRetry'] = (
+                            ProviderRetry(_turn_prepared['providerRetries']))
+                    if _turn_prepared.get('closeAtRoundLimit') is True:  # Sealed in the prepared turn when on.
+                        from .round_limit import RoundLimitClosing
+                        backend.round_limit_closing = _turn_prepared['_roundLimitClosing'] = RoundLimitClosing()
                     ruleset = _turn_prepared.get('_ruleSet')
                     answer_rules = False
                     if ruleset is not None and any(binding.bound for binding in ruleset.bindings):
