@@ -120,6 +120,8 @@ All streamed text/tool events are provisional. Runtime emits no durable
 establish commitment. Critical event-hook failure fails the invocation; ordinary
 observer exceptions keep their existing best-effort semantics. Do not automatically
 retry an interrupted invocation: a provider or tool may already have performed it.
+`TurnResult.failure` says which failures are safe to re-send; see
+[what to retry and who retries it](#what-to-retry-and-who-retries-it).
 
 Install published Runtime 0.9.12 in a fresh environment. Add recorder 0.3.0 only
 when durable API-usage accounting is needed. Run `python -m pip check`, then `python -I
@@ -128,6 +130,111 @@ installed ownership, pure preparation and a two-turn synthetic exchange. These
 versions are available on PyPI; reproducible deployments should verify the exact
 release hashes. Recorder schema/data remain
 unchanged; the adapter now selects the Runtime 0.9.x family.
+
+## What to retry and who retries it
+
+A failed turn carries `TurnResult.failure`, a frozen `TurnFailure` (`None` on success). It is additive and
+lives on `TurnResult` only: `TurnEvidence`, its closed `failureCode` set and stored conversation records are
+unchanged.
+
+| Field | Meaning |
+|---|---|
+| `code` | The closed failure code, equal to `failureCode` and `Result.metadata['failure_reason']`. |
+| `cause` | A closed refinement of `code` (table below). |
+| `provider_status` | The provider's HTTP status for an HTTP error, else `None`. |
+| `retry_after_s` | The provider's `Retry-After` in seconds, from delta-seconds or an HTTP date, clamped to 0 to 86,400; `None` when absent or unparseable. It is not cut to the turn deadline, so a host can tell the user when to try again. |
+| `transient` | The same turn may succeed if tried again later. |
+| `retryable` | The provider normally did not process the request, so Runtime may re-send that one request. It says nothing about re-running the whole turn (see below). |
+| `before_output` | The failure came before the failing step delivered output: no streamed text from the failing provider request reached an observer, and no tool call from it was accepted. It describes that request, not the whole turn: tools from earlier rounds may already have run (see `TurnEvidence.toolAttempts`). |
+
+`retryable` is deliberately narrow. A request can be interrupted after the provider completed it, so Runtime
+calls a failure retryable only when the status normally means the provider did not process the request, or no
+request byte left the host. It is about re-sending the one failed provider request, not about re-running a
+whole turn:
+
+| `code` | `cause` | When | `transient` | `retryable` |
+|---|---|---|---|---|
+| `providerFailure` | `httpStatus` | HTTP 429, 503, 529 | yes | yes |
+| `providerFailure` | `httpStatus` | HTTP 408, 425, 500, 502, 504 and the edge-proxy origin errors 520 to 524 | yes | no |
+| `providerFailure` | `httpStatus` | Other 5xx (501, 505, 506, 507, 508, 510, 511, ...): configuration errors the same request would hit again | no | no |
+| `providerFailure` | `httpStatus` | Other 4xx (400, 401, 403, 404, 413, 422, ...) | no | no |
+| `providerFailure` | `connectionRefused` | Connection refused or host name not resolved, before any request byte was sent | yes | yes |
+| `providerFailure` | `connection` | A reset or dropped connection after sending, other transport errors | yes | no |
+| `providerFailure` | `other` | An unhonoured tool choice, an unsupported stop reason, an unreadable credential file and similar | no | no |
+| `invalidToolRequest` | `malformedReply` | The provider's reply or stream could not be parsed | yes | no |
+| `invalidToolRequest` | `toolRequest` | The model's tool batch failed admission | no | no |
+| `incompleteGeneration` | `connection` | An OpenAI-compatible stream ended before its terminal event (on the Anthropic protocol this is `invalidToolRequest` / `malformedReply`, as before) | yes | no |
+| `incompleteGeneration` | `incompleteGeneration` | The output budget ran out (`length`, `max_tokens`); the same budget would truncate again | no | no |
+| `timeout` | `timeout` | The turn deadline or a provider read timeout | yes | no |
+| `budgetExceeded` | `toolRoundLimit` | The model asked for more tool rounds than `max_tool_rounds` | no | no |
+| `budgetExceeded` | `toolCallLimit` | `max_tool_calls` | no | no |
+| `budgetExceeded` | `budget` | `max_provider_requests`, token caps, unknown usage under a token cap | no | no |
+| `cancelled` | `cancelled` | The host cancelled | no | no |
+| `ruleViolation`, `citationViolation` | `rule` | A bound rule or citation check failed | no | no |
+| `contextLimit`, `inputLimit`, `outputLimit` | `limit` | A size limit | no | no |
+| `toolEffectUncertain`, `toolJournalFailure`, `toolFailure`, `invalidToolResult`, `evidenceUseDenied` | `tool` | Tool execution or evidence | no | no |
+| Any other code | `other` | | no | no |
+
+HTTP 429, 503 and 529 normally mean the provider did not process the request. A gateway or load balancer in
+front of the provider can also return 503 after its upstream started the request. Runtime's re-send then
+repeats only that provider request, never a tool (a lost reply produced no tool calls), but the provider may
+bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters.
+
+A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
+429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
+of `run()` also keeps `retry-after` now, on both protocols.
+
+**Runtime retries** only with `ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0; other values are
+refused when the runtime is constructed). Within one turn Runtime re-sends the exact provider request that
+failed, at most `n` times, and only when the failure is `retryable` and `before_output`. Tool results already in
+the turn are kept and no tool runs again. Each re-send:
+
+- waits `max(Retry-After, backoff)`, where backoff is 0.5 s doubled for each retry, at most 8 s, with 50 to 100 %
+  jitter; cancellation is checked every 0.25 s of the wait;
+- starts only if, after the wait, at least one second of the turn deadline remains and `max_provider_requests`
+  (and any shared or token budget) still admits a request. Otherwise the turn ends at once with the failure it
+  had, `retry_after_s` included, so a `Retry-After` beyond the deadline is reported rather than waited for;
+- is an ordinary provider request: it counts in `providerAttempts`, `max_provider_requests` and the deadline.
+
+`TurnResult.provider_retries_used` counts the re-sends and `provider_retry_causes` lists their causes (never
+bodies or headers). A failed attempt reports no usage, so a recovered turn reports `usageComplete: false`, as
+any turn with a failed attempt does; under a `max_reported_tokens` cap that unknown usage ends the turn with
+`budgetExceeded` before any re-send. The allowance is part of the prepared turn's identity only when it is not
+0, so default turns keep their bytes, and a prepared or frozen turn readmitted under a different allowance is
+refused with `bindingMismatch`. With the default, requests and results are byte-identical to earlier releases.
+
+**The host retries** everything else, if at all. `retryable` and `transient` describe the failed provider
+request, not the turn: a whole-turn retry repeats every tool call that already ran in the turn, even when the
+failure is `retryable`. Retry a whole turn only when `TurnEvidence.toolAttempts` is 0 or its tools are
+idempotent, and never retry a failure that is not `transient`:
+
+```python
+runtime = ProsaicRuntime(config, custom_tools=tools, provider_retries=2)
+result = runtime.turn(agent, message=message, history=history, policy=policy)
+failure = result.failure
+if failure is not None and failure.transient and result.evidence.to_dict()['toolAttempts'] == 0:
+    delay = failure.retry_after_s  # Tell the user when to try again, or schedule a later turn.
+```
+
+**At the tool-round cap** the turn ends with `budgetExceeded` and `cause='toolRoundLimit'`, like the tool-call
+cap; earlier releases reported `providerFailure`. The calls of the round over the cap do not run. Retrying such
+a turn would repeat its tools and reach the same cap. `run()` keeps `provider_error_code='tool_round_limit'`.
+
+With `ProsaicRuntime(config, close_at_round_limit=True)` (default `False`) and room for one more request under
+`max_provider_requests`, a turn at the cap instead sends one closing request. The round over the cap never runs,
+so its arguments are not checked first: a malformed call there leads to the closing request too, and no
+correction request is spent on it. On the wire the refused round is
+replaced by the fixed assistant marker `[host: tool round limit reached; the requested tools did not run]`,
+followed by a fixed user message asking for an answer from the tool results already gathered. Tools stay
+declared, so the history's tool calls remain valid, and `tool_choice` is `"none"` (`{"type": "none"}` on the
+Anthropic protocol); an `omlx_tool_call_envelope` grammar is left off that request. Bound rules, guards and
+citations check the answer as any other, and a rule retry keeps tools off. `TurnResult.closed_at_round_limit`
+is `True` once the closing request reached provider dispatch, so a host can say the answer may be partial. It
+stays `True` if that request then fails (for example with an HTTP error), and is `False` when the closing request
+was refused before dispatch, for example by the input limit or the deadline. Any tool request in reply, well
+formed or not, ends the turn at the cap (`budgetExceeded`, `toolRoundLimit`) without a correction request. The
+marker and the closing message never enter `CompletedTurn`. Like `provider_retries`, the switch enters the
+prepared turn's identity only when on.
 
 ## Sent effort evidence
 

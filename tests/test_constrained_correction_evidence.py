@@ -344,7 +344,8 @@ TURN_RESULT_FIELDS = [
 
 def test_runtime_config_and_turn_result_fields_are_unchanged():
     assert [f.name for f in fields(RuntimeConfig)] == RUNTIME_CONFIG_FIELDS
-    assert [f.name for f in fields(TurnResult)] == TURN_RESULT_FIELDS
+    # Constrained correction added no TurnResult field. Later releases may append fields; these stay, in order.
+    assert [f.name for f in fields(TurnResult)][:len(TURN_RESULT_FIELDS)] == TURN_RESULT_FIELDS
 
 
 def keys(value, prefix=''):

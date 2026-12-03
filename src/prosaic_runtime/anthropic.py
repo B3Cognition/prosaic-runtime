@@ -84,7 +84,8 @@ def encode_messages(payload):
         choice = payload.get('tool_choice', 'auto')
         native['tool_choice'] = ({'type': 'tool', 'name': choice['function']['name'],
                                   'disable_parallel_tool_use': True}
-                                 if isinstance(choice, dict) else {'type': 'auto'})
+                                 if isinstance(choice, dict) else {'type': 'none'} if choice == 'none'
+                                 else {'type': 'auto'})
     return native
 
 
@@ -213,7 +214,8 @@ class AnthropicBackend(ExecutionBackend):
         except urllib.error.HTTPError as exc:
             exc.close()
             return Result(exc.code, '', 'Anthropic request rejected', metadata={
-                'provider': self.name, 'http_status': exc.code, 'provider_error_code': 'http_error'})
+                'provider': self.name, 'http_status': exc.code, 'raw_response_headers': _raw_response_headers(exc),
+                'provider_error_code': 'http_error'})
         except (urllib.error.URLError, OSError) as exc:
             return Result(1, '', 'Anthropic transport failed', metadata={
                 'provider': self.name, 'provider_error_code': 'url_error'})
