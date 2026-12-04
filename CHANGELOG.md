@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Under a token cap (`max_reported_tokens` or a shared execution token budget), a conversation turn counts a
+  `retryable` provider rejection that reported no usage as zero reported tokens instead of unknown usage. Such a
+  rejection is an HTTP 429, 503 or 529, or a connection refused before sending. `provider_retries` can then re-send
+  the request, and a turn that ends on it keeps `providerFailure` / `httpStatus` instead of `budgetExceeded`. Every
+  other failed attempt still has unknown usage and fails closed. Turns without a token cap, and `run()`, are
+  unchanged, including their stored evidence. See [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
 - `value_in_tool_output`: add the opt-in setting `numbers` (`marked`, the default and unchanged behaviour, or
   `all`). With `numbers=all`, bare counts and percentages in the answer must also be supported by this turn's tool
   results: the same number; for a whole number, the length of a list named by the word right after it (`2 orders`

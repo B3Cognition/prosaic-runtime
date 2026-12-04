@@ -178,10 +178,11 @@ whole turn:
 HTTP 429, 503 and 529 normally mean the provider did not process the request. A gateway or load balancer in
 front of the provider can also return 503 after its upstream started the request. Runtime's re-send then
 repeats only that provider request, never a tool (a lost reply produced no tool calls), but the provider may
-bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters.
+bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters. Under a token
+cap, Runtime also counts such a rejected request as zero reported tokens (below), whatever `provider_retries` is.
 
 A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
-429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
+500) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
 of `run()` also keeps `retry-after` now, on both protocols.
 
 **Runtime retries** only with `ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0; other values are
@@ -197,9 +198,17 @@ the turn are kept and no tool runs again. Each re-send:
 - is an ordinary provider request: it counts in `providerAttempts`, `max_provider_requests` and the deadline.
 
 `TurnResult.provider_retries_used` counts the re-sends and `provider_retry_causes` lists their causes (never
-bodies or headers). A failed attempt reports no usage, so a recovered turn reports `usageComplete: false`, as
-any turn with a failed attempt does; under a `max_reported_tokens` cap that unknown usage ends the turn with
-`budgetExceeded` before any re-send. The allowance is part of the prepared turn's identity only when it is not
+bodies or headers). A provider reports no usage for a request it rejected, so a turn with a failed attempt
+normally reports `usageComplete: false`. Under a token cap (`max_reported_tokens` or a shared execution token
+budget), unknown usage would end the turn before any re-send. So under a cap, Runtime counts a `retryable`
+attempt that reported no usage (the provider normally did not process the request) as zero reported tokens:
+
+- the cap admits the re-send, and a recovered turn keeps `usageComplete: true` when its other requests report
+  usage;
+- a turn that ends on the rejection keeps `providerFailure` / `httpStatus`.
+
+Any other failed attempt still has unknown usage, and under a cap it ends the turn with `budgetExceeded`.
+Turns without a token cap are unchanged. The allowance is part of the prepared turn's identity only when it is not
 0, so default turns keep their bytes, and a prepared or frozen turn readmitted under a different allowance is
 refused with `bindingMismatch`. With the default, requests and results are byte-identical to earlier releases.
 

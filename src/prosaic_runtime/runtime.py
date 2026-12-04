@@ -392,6 +392,25 @@ class _BoundedMixin:
         guard = getattr(self, 'context_guard', None)
         return guard.construct_native(lambda: converter(payload)) if guard is not None else converter(payload)
 
+    def _rejected_unprocessed(self, result):
+        """A conversation-turn request the provider rejected without processing it, and without reporting usage.
+
+        That is a ``retryable`` TurnFailure (HTTP 429, 503 or 529, or a connection refused before any byte was
+        sent). Under a token cap such an attempt counts as zero reported usage rather than unknown usage, so the
+        cap still admits the re-send and the turn keeps its typed failure. Every other failed attempt stays
+        unknown and fails closed. Without a token cap nothing changes: unknown usage ends no turn there, and
+        stored evidence stays byte-identical.
+        """
+        if not (any(b._token_cap is not None for b in self.execution_budgets)
+                or (self.budget is not None and self.budget.policy.max_reported_tokens is not None)):
+            return False
+        if _reported_usage(result.metadata.get('token_usage_details')) is not None:
+            return False  # The provider reported usage for this attempt; that is what counts.
+        from .turn_capture import failure_code
+        from .turn_failure import classify
+        return classify(failure_code(result), result.metadata,
+                        refused_before_send=self._refused_before_send).retryable
+
     def _post_chat_turn(self, payload, request, deadline, streaming):
         check_cancelled()
         if time.monotonic() >= deadline:
@@ -409,6 +428,8 @@ class _BoundedMixin:
             attempted)
         if not isinstance(turn, Result) or native_failure or strict_attempt_failure:
             details = turn.metadata.get('token_usage_details') if isinstance(turn, Result) else turn.token_usage_details
+            if self.turn_mode and isinstance(turn, Result) and attempted and self._rejected_unprocessed(turn):
+                details = dict.fromkeys(('prompt_tokens', 'completion_tokens', 'total_tokens'), 0)
             try:
                 self.record_turn_usage(details)
             except InvocationBudgetExceeded as exc:
