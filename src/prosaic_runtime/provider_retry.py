@@ -10,6 +10,9 @@ import random
 import time
 
 MAX_PROVIDER_RETRIES = 3
+# Rejections the provider never bills. A re-sent one counts as zero reported tokens instead of unknown usage.
+# 503 is retryable but not listed: a gateway can return it after its upstream started, and billed, the request.
+UNBILLED_STATUSES = frozenset({429, 529})
 BACKOFF_BASE_S = 0.5
 BACKOFF_CAP_S = 8.0
 # A re-send starts only if, after the wait, at least this much of the deadline remains for the attempt.

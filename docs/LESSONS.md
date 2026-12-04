@@ -1,18 +1,21 @@
 # Lessons
 
-## Provider retries never ran under a reported-token cap (issue #59)
+## Provider retries never ran under a token cap (issue #59)
 
-- What: with `provider_retries` and `max_reported_tokens` both set, an HTTP 429 or 503 ended the turn as
-  `budgetExceeded` after one request, so no re-send happened. With retries off, the typed `httpStatus` failure was
-  replaced by `budgetExceeded` too. Harness workflows always set a token cap, so the feature never reached them.
+- What: with `provider_retries` and `max_reported_tokens` both set, an HTTP 429 ended the turn as `budgetExceeded`
+  after one request, so no re-send happened. Harness workflows always set a token cap, so the feature never reached
+  them.
 - Root cause: every failed attempt under a budget was recorded with unknown usage, and unknown usage fails closed
-  under a token cap. That check ran before the retry decision, so the request was never re-sent. A rejected request
-  reports no usage because it consumed none, but it was treated like an interrupted one.
-- Prevention: a new recovery path must be tested under every budget that could end the turn first, not just
-  without budgets: a provider request cap, a token cap, a shared execution budget and the deadline. When a
-  failure class is known to cost nothing, record a known zero instead of unknown usage where a cap depends on
-  it, and keep fail-closed for everything else. Check the options-off golden evidence too: a usage change that
-  also applied to uncapped turns would have changed stored `usageComplete` for every failed turn.
+  under a token cap. That check ran before the retry decision.
+- First fix and review: counting every retryable rejection as zero changed default turns. With retries off, a 503
+  under a shared `ExecutionBudget` no longer stopped the next turn. A gateway 503 that may have been billed escaped
+  the cap. The same traffic also gave different evidence with and without a cap.
+- Prevention:
+  - Change usage accounting only where the new path needs it: here, an attempt that is actually re-sent.
+  - Count a known zero only for failures that are never billed (429, 529, refused before sending).
+  - Make the rule independent of whether a cap is set.
+  - Test the retries-off path, the shared `ExecutionBudget` and the uncapped evidence, not just the new path under
+    one kind of cap.
 
 ## TOON tool results skipped evidence delivery checks (PR #42 review)
 

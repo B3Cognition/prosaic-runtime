@@ -393,23 +393,26 @@ class _BoundedMixin:
         return guard.construct_native(lambda: converter(payload)) if guard is not None else converter(payload)
 
     def _rejected_unprocessed(self, result):
-        """A conversation-turn request the provider rejected without processing it, and without reporting usage.
+        """A rejected conversation-turn request that ``provider_retries`` may re-send and that cost nothing.
 
-        That is a ``retryable`` TurnFailure (HTTP 429, 503 or 529, or a connection refused before any byte was
-        sent). Under a token cap such an attempt counts as zero reported usage rather than unknown usage, so the
-        cap still admits the re-send and the turn keeps its typed failure. Every other failed attempt stays
-        unknown and fails closed. Without a token cap nothing changes: unknown usage ends no turn there, and
-        stored evidence stays byte-identical.
+        Only HTTP 429 or 529, or a connection refused before any byte was sent, and only while the turn's
+        ``provider_retries`` allowance has a re-send left. Such an attempt counts as zero reported tokens rather
+        than unknown usage, so a token cap admits the re-send and a recovered turn keeps complete usage, with or
+        without a cap. Everything else keeps unknown usage: every attempt with ``provider_retries=0`` or the
+        allowance spent (so default turns are unchanged), and a 503, which a gateway can return after its upstream
+        started, and may bill, the request.
         """
-        if not (any(b._token_cap is not None for b in self.execution_budgets)
-                or (self.budget is not None and self.budget.policy.max_reported_tokens is not None)):
+        from .provider_retry import UNBILLED_STATUSES
+        retry = getattr(self, 'provider_retry', None)
+        if retry is None or retry.used >= retry.allowance:
             return False
         if _reported_usage(result.metadata.get('token_usage_details')) is not None:
             return False  # The provider reported usage for this attempt; that is what counts.
         from .turn_capture import failure_code
         from .turn_failure import classify
-        return classify(failure_code(result), result.metadata,
-                        refused_before_send=self._refused_before_send).retryable
+        failure = classify(failure_code(result), result.metadata, refused_before_send=self._refused_before_send)
+        return failure.retryable and (failure.cause == 'connectionRefused'
+                                      or failure.provider_status in UNBILLED_STATUSES)
 
     def _post_chat_turn(self, payload, request, deadline, streaming):
         check_cancelled()
@@ -465,6 +468,8 @@ class ProsaicRuntime:
     capabilities |= frozenset({'rule_admission_v1'})
     capabilities |= frozenset({'accounting_request_metadata_v1', EFFORT_KEY})
     capabilities |= frozenset({'guard_input_views_v1'})
+    # A re-sent HTTP 429 or 529, or refused connection, counts as zero reported tokens, so a token cap admits it.
+    capabilities |= frozenset({'provider_retry_unbilled_usage_v1'})
     capabilities |= frozenset({'frozen_turn_inputs_v1'})
     capabilities |= frozenset({'context_input_variants_v1'})
     capabilities |= frozenset({'tool_events_v1', 'tool_results_v1', 'citations_v1', 'parallel_tool_calls_v1', 'sub_agents_v1'})
