@@ -61,7 +61,11 @@ _UNREPORTED = object()  # A rejected request's body reported no usage (as oppose
 _ZERO_USAGE = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
 
 
-def _end_on_budget(turn, exc):
+def _end_on_budget(turn, exc, *, turn_mode):
+    if turn_mode and exc.reason == 'usage_unknown' and turn.metadata.get('provider_error_code') == 'http_error':
+        # The provider's rejection ended this conversation turn, so the turn keeps that typed failure. Its unknown
+        # usage is already recorded, so the token budget still fails closed for every later request and turn.
+        return
     turn.exit_code = 1
     turn.stderr = str(exc)
     turn.metadata['failure_reason'] = exc.reason
@@ -487,7 +491,7 @@ class _BoundedMixin:
         try:
             self.record_turn_usage(pending.metadata.get('token_usage_details'), settle_dispatch=False)
         except InvocationBudgetExceeded as exc:
-            _end_on_budget(result if isinstance(result, Result) else pending, exc)
+            _end_on_budget(result if isinstance(result, Result) else pending, exc, turn_mode=self.turn_mode)
 
     def _post_chat_turn(self, payload, request, deadline, streaming):
         check_cancelled()
@@ -522,7 +526,7 @@ class _BoundedMixin:
                         'raw_response_headers': turn.raw_response_headers,
                         'raw_response_metadata': turn.raw_response_metadata,
                         'token_usage_details': self.reported_usage_details})
-                _end_on_budget(turn, exc)
+                _end_on_budget(turn, exc, turn_mode=self.turn_mode)
         return turn
 
 

@@ -20,6 +20,12 @@
     attempt with `provider_retries=0` and the last attempt once the allowance is spent. Turns with the default
     allowance are unchanged.
   - `ProsaicRuntime.capabilities` gains `provider_retry_unbilled_usage_v1`.
+- **Conversation turns under a token cap:** an HTTP rejection whose usage is unknown now ends the turn with its
+  typed failure (`providerFailure` / `httpStatus`, with `provider_status` and `retry_after_s`) instead of
+  `budgetExceeded` / `budget`. This applies with `provider_retries=0` too, so stored `failureCode` changes for
+  those turns. The usage is still unknown (`usageComplete: false`) and the token budget still fails closed: a
+  shared `ExecutionBudget` stops the next turn. A rejection whose reported usage exceeds the cap still ends with
+  `budgetExceeded`. `run()` is unchanged.
   - See [what to retry and who retries it](docs/conversations.md#what-to-retry-and-who-retries-it).
 
 - `value_in_tool_output`: add the opt-in setting `numbers` (`marked`, the default and unchanged behaviour, or

@@ -180,8 +180,11 @@ front of the provider can also return 503 after its upstream started the request
 repeats only that provider request, never a tool (a lost reply produced no tool calls), but the provider may
 bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters.
 
-A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
-429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
+An HTTP rejection under a token cap ends a conversation turn with that typed failure (`providerFailure`,
+`httpStatus`, its `provider_status` and `retry_after_s`), not `budgetExceeded`. Its usage is still unknown, so the
+turn reports `usageComplete: false` and the token budget fails closed: a shared `ExecutionBudget` stops the next
+turn before any request. Other failures with unknown usage under a token cap, such as a reset after sending,
+still end the turn with `budgetExceeded` and `cause='budget'`. `Result.metadata['raw_response_headers']`
 of `run()` also keeps `retry-after` now, on both protocols.
 
 **Runtime retries** only with `ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0; other values are
@@ -215,7 +218,7 @@ rejected attempt counts as follows:
   stops the next turn.
 
 Every other failed attempt keeps unknown usage, so the turn reports `usageComplete: false`, and under a token
-cap the turn ends with `budgetExceeded` before any re-send. That covers a 503, which a gateway can return after
+cap the turn ends before any re-send (with the HTTP failure for a rejection, as above). That covers a 503, which a gateway can return after
 its upstream started and billed the request; every attempt with `provider_retries=0`; and the last attempt once
 the allowance is spent. With the default allowance an error response is not read for usage, and turns are
 unchanged. The allowance is part of the prepared turn's identity only when it is not

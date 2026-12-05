@@ -66,13 +66,13 @@ def test_a_refused_connection_is_re_sent_under_a_cap_and_the_last_attempt_stays_
 
 @pytest.mark.parametrize('provider', PROVIDERS)
 @pytest.mark.parametrize('status', [429, 503])
-def test_retries_off_keep_unknown_usage_and_the_http_detail_under_a_cap(provider, status, waits):
+def test_retries_off_keep_the_http_failure_and_unknown_usage_under_a_cap(provider, status, waits):
     with ConversationFixture(provider) as fx:
         fx.queue_http_failure(status, {'Retry-After': '7'})
         result = turn(fx, ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools), capped(fx))
     failure = result.failure
-    assert (failure.code, failure.cause, failure.provider_status, failure.retry_after_s) == (
-        'budgetExceeded', 'budget', status, 7.0)
+    assert (failure.code, failure.cause, failure.provider_status, failure.retry_after_s, failure.retryable) == (
+        'providerFailure', 'httpStatus', status, 7.0, True)
     assert usage_complete(result) is False
 
 
@@ -88,7 +88,9 @@ def test_retries_off_a_shared_budget_still_stops_the_next_turn(provider, waits):
             second = turn(fx, runtime)
         assert len(fx.requests) == 1
         fx.responses.clear()
-    assert first.failure.code == second.failure.code == 'budgetExceeded'
+    # The first turn keeps the provider's failure; its unknown usage still stops the second turn before any request.
+    assert (first.failure.code, first.failure.cause) == ('providerFailure', 'httpStatus')
+    assert (second.failure.code, second.failure.cause) == ('budgetExceeded', 'budget')
     assert shared.usage_complete is False
 
 
@@ -117,7 +119,7 @@ def test_a_billed_or_permanent_failure_is_not_re_sent_under_a_cap(provider, stat
         assert len(fx.requests) == 1
         fx.responses.clear()
     assert (result.failure.code, result.failure.cause, result.failure.provider_status) == (
-        'budgetExceeded', 'budget', status)
+        'providerFailure', 'httpStatus', status)
     assert usage_complete(result) is False and result.provider_retries_used == 0
 
 
@@ -274,3 +276,14 @@ def test_retries_off_ignore_usage_on_a_rejection_as_before(provider, waits):
         _rejection_with_usage(fx, _usage(provider, 2, 1))
         result = turn(fx, ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools))
     assert result.failure.provider_status == 429 and usage_complete(result) is False
+
+
+@pytest.mark.parametrize('provider', PROVIDERS)
+def test_reported_usage_over_the_cap_on_a_rejection_still_ends_as_a_token_limit(provider, waits):
+    with ConversationFixture(provider) as fx:
+        _rejection_with_usage(fx, _usage(provider, 200, 100))
+        result = turn(fx, ProsaicRuntime(fx.runtime.config, custom_tools=fx.tools, provider_retries=1),
+                      replace(fx.policy, max_reported_tokens=100))
+        fx.responses.clear()
+    assert (result.failure.code, result.failure.cause) == ('budgetExceeded', 'budget')
+

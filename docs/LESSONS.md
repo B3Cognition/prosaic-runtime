@@ -23,6 +23,11 @@
   the rejection's usage until the re-send is dispatched, count the retry cause only then, and count any usage the
   error response reports. Prevention: tie accounting that assumes a follow-up action to that action actually
   starting, and never replace reported evidence with an assumed value.
+- The same review noted that an acceptance criterion of #59 was still open: under a cap with retries off, a 429
+  ended as `budgetExceeded` rather than `providerFailure` / `httpStatus`. The unknown-usage check replaced the
+  failure code even though the provider's rejection had already ended the request. Fix: for a conversation turn,
+  keep the HTTP failure and let the recorded unknown usage stop what follows. Prevention: check every acceptance
+  criterion of the issue against the final change, and track any that are deferred explicitly.
 
 ## TOON tool results skipped evidence delivery checks (PR #42 review)
 
