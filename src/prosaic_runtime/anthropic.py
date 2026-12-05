@@ -9,6 +9,7 @@ from .accounting_capture import strict_json
 from .execution import ExecutionBackend
 from .provider_types import ProviderTurn
 from .anthropic_usage import normalize_anthropic_usage
+from .http_bounds import LimitExceeded
 from .types import Result
 from .tools import depth
 from .openai_compatible import (
@@ -212,7 +213,15 @@ class AnthropicBackend(ExecutionBackend):
             return Result(1, '', 'Malformed Anthropic response', metadata={
                 'provider': self.name, 'provider_error_code': 'malformed_response'})
         except urllib.error.HTTPError as exc:
-            exc.close()
+            try:
+                if self.wants_error_body():  # Only for the usage a rejection reports; its text is never kept.
+                    try:
+                        body = self.read_response(exc)
+                    except (TimeoutError, socket.timeout, UnicodeError, LimitExceeded):
+                        body = None
+                    self.note_error_body(body)
+            finally:
+                exc.close()
             return Result(exc.code, '', 'Anthropic request rejected', metadata={
                 'provider': self.name, 'http_status': exc.code, 'raw_response_headers': _raw_response_headers(exc),
                 'provider_error_code': 'http_error'})

@@ -20,6 +20,13 @@ from .openai_compatible_progress import (_progress, _progress_llm_preview, _prog
 
 
 class ExecutionBackend:
+    def wants_error_body(self):
+        """Whether a rejected request's body should be read for the usage it may report; bounded hosts decide."""
+        return False
+
+    def note_error_body(self, body):
+        """Receive a rejected request's body (``None`` when unreadable); bounded hosts keep the usage it reports."""
+
     def _run_prompt_with_tools(
         self,
         request: CliRunRequest,
@@ -178,13 +185,19 @@ class ExecutionBackend:
                 turn_capture.mark_request()  # Output before this point does not belong to this request.
             turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
             retry = getattr(self, 'provider_retry', None)
-            # Opt-in: re-send these same bytes only when the provider normally did not process them.
-            while (retry is not None and isinstance(turn_or_result, CliRunResult)
-                   and retry.take(self, turn_or_result, deadline, before_output=turn_capture.before_output)):
-                _progress(f"turn {turn_label}: provider request re-sent "
-                          f"({retry.causes[-1]}, {retry.used}/{retry.allowance})")
-                turn_capture.mark_request()
-                turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
+            if retry is not None:
+                # Opt-in: re-send these same bytes only when the provider normally did not process them.
+                # A re-send counts, and a held rejection counts as zero, only once that re-send is dispatched;
+                # whatever ends the loop first leaves the rejection's usage unknown, as with retries off.
+                try:
+                    while (isinstance(turn_or_result, CliRunResult)
+                           and retry.take(self, turn_or_result, deadline, before_output=turn_capture.before_output)):
+                        _progress(f"turn {turn_label}: provider request re-sent "
+                                  f"({retry.pending}, {retry.used + 1}/{retry.allowance})")
+                        turn_capture.mark_request()
+                        turn_or_result = self._post_chat_turn(payload, request, deadline, streaming)
+                finally:
+                    self.resend_abandoned(turn_or_result)
             if isinstance(turn_or_result, CliRunResult):
                 transcript.write(
                     "provider_error",

@@ -16,6 +16,13 @@
   - Make the rule independent of whether a cap is set.
   - Test the retries-off path, the shared `ExecutionBudget` and the uncapped evidence, not just the new path under
     one kind of cap.
+- Second review: the zero was recorded when the attempt failed, before Runtime decided whether to re-send. A 429
+  whose re-send never ran (request allowance spent, `Retry-After` beyond the deadline, cancellation) still counted
+  as zero with complete usage, so the next turn proceeded under the same shared budget. The adapters also dropped
+  usage reported on an error response, so a 300-token rejection under a 100-token cap counted as zero. Fix: hold
+  the rejection's usage until the re-send is dispatched, count the retry cause only then, and count any usage the
+  error response reports. Prevention: tie accounting that assumes a follow-up action to that action actually
+  starting, and never replace reported evidence with an assumed value.
 
 ## TOON tool results skipped evidence delivery checks (PR #42 review)
 

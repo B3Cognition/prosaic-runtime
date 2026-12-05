@@ -6,7 +6,13 @@
 
 - **With `provider_retries` only:** an attempt that Runtime re-sends after an HTTP 429 or 529, or a connection
   refused before sending, now counts as zero reported tokens instead of unknown usage. These rejections are
-  never billed.
+  never billed. The zero applies only once the re-send is dispatched and only when the error response reports no
+  usage.
+  - Usage reported on an error response while a re-send is possible is counted as reported. Invalid or
+    unreadable usage is unknown.
+  - A rejection that is not re-sent after all (request allowance, deadline, a `Retry-After` beyond it,
+    cancellation) keeps unknown usage.
+  - `provider_retries_used` and `provider_retry_causes` count only re-sends that were dispatched.
   - Under a `max_reported_tokens` cap or a shared `ExecutionBudget` token cap, the re-send is now admitted instead
     of the turn ending with `budgetExceeded`.
   - With or without a cap, a recovered turn now stores `usageComplete: true` when its other requests report usage.
