@@ -57,6 +57,20 @@ def _reported_usage(details):
     return details.get('total_tokens')
 
 
+_UNREPORTED = object()  # A rejected request's body reported no usage (as opposed to unreadable or invalid usage).
+_ZERO_USAGE = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
+
+
+def _end_on_budget(turn, exc, *, turn_mode):
+    if turn_mode and exc.reason == 'usage_unknown' and turn.metadata.get('provider_error_code') == 'http_error':
+        # The provider's rejection ended this conversation turn, so the turn keeps that typed failure. Its unknown
+        # usage is already recorded, so the token budget still fails closed for every later request and turn.
+        return
+    turn.exit_code = 1
+    turn.stderr = str(exc)
+    turn.metadata['failure_reason'] = exc.reason
+
+
 class _BoundedMixin:
     def __init__(self, endpoint, max_input_bytes, custom_tools, deadline, capture=None, budget=None,
                  scope=None, tool_journal=None, cancelled=None, terminal_capture=None, request_headers=(),
@@ -97,6 +111,10 @@ class _BoundedMixin:
         # connection, unresolved name), or its reply could not be parsed. Reset at every request.
         self._refused_before_send = False
         self._malformed_reply = False
+        # A rejection provider_retries may re-send, held until that re-send is dispatched (then it counts as
+        # zero) or abandoned (then its usage is unknown); and the usage the latest rejected request reported.
+        self._pending_rejection = None
+        self._error_usage = _UNREPORTED
 
     def check_boundary(self):
         check_budgets(self.execution_budgets)
@@ -182,7 +200,8 @@ class _BoundedMixin:
                 self._turn_usage_unknown = True
         return super().parse_response_json(raw)
 
-    def record_turn_usage(self, details):
+    def record_turn_usage(self, details, *, settle_dispatch=True):
+        """Record one attempt's usage; ``settle_dispatch=False`` for an attempt whose token hold was released."""
         from .openai_compatible import _merge_token_usage_details
         self.turns += 1
         self.reported_usage_details = _merge_token_usage_details(self.reported_usage_details, details or {})
@@ -196,7 +215,8 @@ class _BoundedMixin:
         if self.budget is not None:
             try: self.budget.record_usage(usage)
             except InvocationBudgetExceeded as exc: local_error=exc
-        record_shared_usage(self.execution_budgets,usage,reservation=self._dispatch_reservation)
+        record_shared_usage(self.execution_budgets,usage,
+                            reservation=self._dispatch_reservation if settle_dispatch else None)
         if local_error is not None: raise local_error
 
     def tool_call_summary(self, tool_call):
@@ -244,6 +264,7 @@ class _BoundedMixin:
         if self.budget is not None:
             self.budget.before_provider()
         self._provider_attempts += 1
+        self.resend_started()
         closer = getattr(self, 'round_limit_closing', None)
         if closer is not None:
             closer.dispatched()  # Reported only for a closing request that reached dispatch.
@@ -267,6 +288,7 @@ class _BoundedMixin:
         self._turn_usage_unknown = False
         self._latest_usage_complete = None
         self._previous_usage_details = {}
+        self._error_usage = _UNREPORTED
         self._captured_usage = None
         started = time.monotonic()
         self._stream_timed_out = False
@@ -392,6 +414,85 @@ class _BoundedMixin:
         guard = getattr(self, 'context_guard', None)
         return guard.construct_native(lambda: converter(payload)) if guard is not None else converter(payload)
 
+    def _resend_allowed(self):
+        """Whether ``provider_retries`` could still re-send a request in this conversation turn."""
+        retry = getattr(self, 'provider_retry', None)
+        return self.turn_mode and retry is not None and retry.used < retry.allowance
+
+    def wants_error_body(self):
+        return self._resend_allowed()
+
+    def note_error_body(self, body):
+        """Keep the usage a rejected request reported, so a reported cost is never replaced by zero.
+
+        Read only while a re-send is possible; elsewhere a rejection's usage stays unknown, as before. An unreadable
+        or ambiguous body, or invalid usage, makes the attempt's usage unknown.
+        """
+        if not self.wants_error_body():
+            return
+        if body is None:
+            self._error_usage = None
+            return
+        try:
+            parsed = strict_json(body)
+        except (InvalidEvidence, RecursionError):
+            self._error_usage = None
+            return
+        except (ValueError, TypeError):
+            return  # Not JSON, so it reports no usage.
+        if not isinstance(parsed, dict) or 'usage' not in parsed:
+            return
+        if self._config.provider == 'anthropic':
+            from .anthropic import usage_details
+            self._error_usage = usage_details(parsed['usage'])
+        else:
+            self._error_usage = self.usage_details(parsed)
+
+    def _rejected_unprocessed(self, result):
+        """A rejected conversation-turn request that ``provider_retries`` may re-send and that cost nothing.
+
+        Only HTTP 429 or 529, or a connection refused before any byte was sent, that reported no usage, and only
+        while the turn's ``provider_retries`` allowance has a re-send left. Its usage is held, not recorded, until
+        the re-send is dispatched; then it counts as zero reported tokens, so a token cap admits the re-send and a
+        recovered turn keeps complete usage, with or without a cap. If no re-send is dispatched (the allowance, the
+        deadline or a ``Retry-After`` beyond it, cancellation), its usage is unknown, as with ``provider_retries=0``.
+        A 503 always keeps unknown usage: a gateway can return it after its upstream started, and may bill, the
+        request.
+        """
+        from .provider_retry import UNBILLED_STATUSES
+        from .turn_capture import failure_code
+        from .turn_failure import classify
+        failure = classify(failure_code(result), result.metadata, refused_before_send=self._refused_before_send)
+        return failure.retryable and (failure.cause == 'connectionRefused'
+                                      or failure.provider_status in UNBILLED_STATUSES)
+
+    def _hold_rejection(self, result):
+        from .execution_budget import release_reservation
+        release_reservation(self.execution_budgets, self._dispatch_reservation)
+        self._pending_rejection = result
+
+    def resend_started(self):
+        """At dispatch: a pending re-send counts, and the rejection held for it cost nothing."""
+        retry = getattr(self, 'provider_retry', None)
+        if retry is not None:
+            retry.commit()
+        if self._pending_rejection is not None:
+            self._pending_rejection = None
+            self.record_turn_usage(dict(_ZERO_USAGE), settle_dispatch=False)
+
+    def resend_abandoned(self, result=None):
+        """No re-send was dispatched: drop a pending one and record the held rejection's usage as unknown."""
+        retry = getattr(self, 'provider_retry', None)
+        if retry is not None:
+            retry.abandon()
+        pending, self._pending_rejection = self._pending_rejection, None
+        if pending is None:
+            return
+        try:
+            self.record_turn_usage(pending.metadata.get('token_usage_details'), settle_dispatch=False)
+        except InvocationBudgetExceeded as exc:
+            _end_on_budget(result if isinstance(result, Result) else pending, exc, turn_mode=self.turn_mode)
+
     def _post_chat_turn(self, payload, request, deadline, streaming):
         check_cancelled()
         if time.monotonic() >= deadline:
@@ -409,6 +510,12 @@ class _BoundedMixin:
             attempted)
         if not isinstance(turn, Result) or native_failure or strict_attempt_failure:
             details = turn.metadata.get('token_usage_details') if isinstance(turn, Result) else turn.token_usage_details
+            if isinstance(turn, Result) and attempted and self._resend_allowed():
+                if self._error_usage is not _UNREPORTED:
+                    details = self._error_usage  # What the provider reported for the rejection is what counts.
+                elif self._rejected_unprocessed(turn):
+                    self._hold_rejection(turn)
+                    return turn
             try:
                 self.record_turn_usage(details)
             except InvocationBudgetExceeded as exc:
@@ -419,9 +526,7 @@ class _BoundedMixin:
                         'raw_response_headers': turn.raw_response_headers,
                         'raw_response_metadata': turn.raw_response_metadata,
                         'token_usage_details': self.reported_usage_details})
-                turn.exit_code = 1
-                turn.stderr = str(exc)
-                turn.metadata['failure_reason'] = exc.reason
+                _end_on_budget(turn, exc, turn_mode=self.turn_mode)
         return turn
 
 
@@ -444,6 +549,8 @@ class ProsaicRuntime:
     capabilities |= frozenset({'rule_admission_v1'})
     capabilities |= frozenset({'accounting_request_metadata_v1', EFFORT_KEY})
     capabilities |= frozenset({'guard_input_views_v1'})
+    # A re-sent HTTP 429 or 529, or refused connection, counts as zero reported tokens, so a token cap admits it.
+    capabilities |= frozenset({'provider_retry_unbilled_usage_v1'})
     capabilities |= frozenset({'frozen_turn_inputs_v1'})
     capabilities |= frozenset({'context_input_variants_v1'})
     capabilities |= frozenset({'tool_events_v1', 'tool_results_v1', 'citations_v1', 'parallel_tool_calls_v1', 'sub_agents_v1'})

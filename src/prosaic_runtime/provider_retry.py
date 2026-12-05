@@ -10,6 +10,9 @@ import random
 import time
 
 MAX_PROVIDER_RETRIES = 3
+# Rejections the provider never bills. A re-sent one counts as zero reported tokens instead of unknown usage.
+# 503 is retryable but not listed: a gateway can return it after its upstream started, and billed, the request.
+UNBILLED_STATUSES = frozenset({429, 529})
 BACKOFF_BASE_S = 0.5
 BACKOFF_CAP_S = 8.0
 # A re-send starts only if, after the wait, at least this much of the deadline remains for the attempt.
@@ -28,11 +31,24 @@ def backoff_s(retry_index):
 
 
 class ProviderRetry:
-    """Per-turn allowance; records the cause of each re-send (never bodies or headers)."""
+    """Per-turn allowance; records the cause of each re-send that was dispatched (never bodies or headers).
+
+    ``take`` decides on a re-send and leaves its cause ``pending``; the backend commits it when the re-sent request
+    is dispatched and abandons it when anything (cancellation, the deadline, an allowance) stops it first.
+    """
 
     def __init__(self, allowance):
         self.allowance = allowance
         self.causes = ()
+        self.pending = None
+
+    def commit(self):
+        if self.pending is not None:
+            self.causes += (self.pending,)
+            self.pending = None
+
+    def abandon(self):
+        self.pending = None
 
     @property
     def used(self):
@@ -63,5 +79,5 @@ class ProviderRetry:
             sleep(step)
             remaining -= step
         check_cancelled()
-        self.causes += (failure.cause,)
+        self.pending = failure.cause
         return True

@@ -457,6 +457,7 @@ class OpenAICompatibleBackend(ExecutionBackend):
                 return _timeout_result(self.name, str(read_error))
             finally:
                 exc.close()
+            self.note_error_body(body)
             return CliRunResult(
                 exit_code=int(exc.code),
                 stdout="",

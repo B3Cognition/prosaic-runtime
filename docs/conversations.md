@@ -180,8 +180,11 @@ front of the provider can also return 503 after its upstream started the request
 repeats only that provider request, never a tool (a lost reply produced no tool calls), but the provider may
 bill both requests. Keep `provider_retries` at 0 where such a gateway is in use and that matters.
 
-A budget failure that follows a provider error (for example unknown usage under a token cap after an HTTP
-429) keeps `provider_status` and `retry_after_s` beside `cause='budget'`. `Result.metadata['raw_response_headers']`
+An HTTP rejection under a token cap ends a conversation turn with that typed failure (`providerFailure`,
+`httpStatus`, its `provider_status` and `retry_after_s`), not `budgetExceeded`. Its usage is still unknown, so the
+turn reports `usageComplete: false` and the token budget fails closed: a shared `ExecutionBudget` stops the next
+turn before any request. Other failures with unknown usage under a token cap, such as a reset after sending,
+still end the turn with `budgetExceeded` and `cause='budget'`. `Result.metadata['raw_response_headers']`
 of `run()` also keeps `retry-after` now, on both protocols.
 
 **Runtime retries** only with `ProsaicRuntime(config, provider_retries=n)` (0 to 3, default 0; other values are
@@ -196,10 +199,29 @@ the turn are kept and no tool runs again. Each re-send:
   had, `retry_after_s` included, so a `Retry-After` beyond the deadline is reported rather than waited for;
 - is an ordinary provider request: it counts in `providerAttempts`, `max_provider_requests` and the deadline.
 
-`TurnResult.provider_retries_used` counts the re-sends and `provider_retry_causes` lists their causes (never
-bodies or headers). A failed attempt reports no usage, so a recovered turn reports `usageComplete: false`, as
-any turn with a failed attempt does; under a `max_reported_tokens` cap that unknown usage ends the turn with
-`budgetExceeded` before any re-send. The allowance is part of the prepared turn's identity only when it is not
+`TurnResult.provider_retries_used` counts the re-sends that were dispatched and `provider_retry_causes` lists
+their causes (never bodies or headers). A re-send that cancellation, the deadline or an allowance stops before
+dispatch is not counted.
+
+A failed attempt usually reports no usage, so its usage is unknown. While the allowance has a re-send left, a
+rejected attempt counts as follows:
+
+- **Usage reported on the error response** counts as reported: valid usage is added, and invalid or unreadable
+  usage is unknown.
+- **No usage reported, and never billed** (HTTP 429 or 529, or a connection refused before any byte was sent): the
+  attempt counts as zero reported tokens, but only once its re-send is dispatched. Until then it holds no tokens.
+  With or without a token cap:
+  - a `max_reported_tokens` cap or a shared `ExecutionBudget` token cap admits the re-send;
+  - a recovered turn keeps `usageComplete: true` when its other requests report usage.
+- **Not re-sent after all**, because the request allowance, the deadline or a `Retry-After` beyond it, or
+  cancellation stopped it: the attempt keeps unknown usage, as with `provider_retries=0`, and a shared token budget
+  stops the next turn.
+
+Every other failed attempt keeps unknown usage, so the turn reports `usageComplete: false`, and under a token
+cap the turn ends before any re-send (with the HTTP failure for a rejection, as above). That covers a 503, which a gateway can return after
+its upstream started and billed the request; every attempt with `provider_retries=0`; and the last attempt once
+the allowance is spent. With the default allowance an error response is not read for usage, and turns are
+unchanged. The allowance is part of the prepared turn's identity only when it is not
 0, so default turns keep their bytes, and a prepared or frozen turn readmitted under a different allowance is
 refused with `bindingMismatch`. With the default, requests and results are byte-identical to earlier releases.
 

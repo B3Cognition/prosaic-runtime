@@ -1,5 +1,34 @@
 # Lessons
 
+## Provider retries never ran under a token cap (issue #59)
+
+- What: with `provider_retries` and `max_reported_tokens` both set, an HTTP 429 ended the turn as `budgetExceeded`
+  after one request, so no re-send happened. Harness workflows always set a token cap, so the feature never reached
+  them.
+- Root cause: every failed attempt under a budget was recorded with unknown usage, and unknown usage fails closed
+  under a token cap. That check ran before the retry decision.
+- First fix and review: counting every retryable rejection as zero changed default turns. With retries off, a 503
+  under a shared `ExecutionBudget` no longer stopped the next turn. A gateway 503 that may have been billed escaped
+  the cap. The same traffic also gave different evidence with and without a cap.
+- Prevention:
+  - Change usage accounting only where the new path needs it: here, an attempt that is actually re-sent.
+  - Count a known zero only for failures that are never billed (429, 529, refused before sending).
+  - Make the rule independent of whether a cap is set.
+  - Test the retries-off path, the shared `ExecutionBudget` and the uncapped evidence, not just the new path under
+    one kind of cap.
+- Second review: the zero was recorded when the attempt failed, before Runtime decided whether to re-send. A 429
+  whose re-send never ran (request allowance spent, `Retry-After` beyond the deadline, cancellation) still counted
+  as zero with complete usage, so the next turn proceeded under the same shared budget. The adapters also dropped
+  usage reported on an error response, so a 300-token rejection under a 100-token cap counted as zero. Fix: hold
+  the rejection's usage until the re-send is dispatched, count the retry cause only then, and count any usage the
+  error response reports. Prevention: tie accounting that assumes a follow-up action to that action actually
+  starting, and never replace reported evidence with an assumed value.
+- The same review noted that an acceptance criterion of #59 was still open: under a cap with retries off, a 429
+  ended as `budgetExceeded` rather than `providerFailure` / `httpStatus`. The unknown-usage check replaced the
+  failure code even though the provider's rejection had already ended the request. Fix: for a conversation turn,
+  keep the HTTP failure and let the recorded unknown usage stop what follows. Prevention: check every acceptance
+  criterion of the issue against the final change, and track any that are deferred explicitly.
+
 ## TOON tool results skipped evidence delivery checks (PR #42 review)
 
 - What: with `tool_result_format: toon`, sent tool results were missing from evidence delivery tickets. Use was

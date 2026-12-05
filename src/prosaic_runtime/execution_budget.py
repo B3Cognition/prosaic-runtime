@@ -185,6 +185,20 @@ def record_shared_usage(budgets, usage, *, reservation=None):
         for budget in reversed(ordered): budget._lock.release()
 
 
+def release_reservation(budgets, reservation):
+    """Return an attempt's admitted token hold without recording usage; its usage is recorded later, unreserved."""
+    if reservation is None: return
+    ordered=sorted(budgets,key=id)
+    for budget in ordered: budget._lock.acquire()
+    try:
+        if reservation.settled: return
+        for budget in budgets:
+            if budget in reservation.amounts: budget._reserved_tokens-=reservation.amounts[budget]
+        reservation.settled=True
+    finally:
+        for budget in reversed(ordered): budget._lock.release()
+
+
 class ToolAttemptPermitV1:
     """Internal one-use link to an already consumed admitted attempt."""
     def __init__(self, reservation, index):
